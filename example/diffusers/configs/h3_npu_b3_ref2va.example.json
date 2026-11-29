@@ -2,6 +2,7 @@
   "model": "MiniMax-H3",
   "pretrained_model_name_or_path": "weights/base",
   "task_type": "ref2va",
+  "service_mode": "ref2va",
   "resolution": "768p",
   "dtype": "bf16",
   "sp": 8,
@@ -13,12 +14,13 @@
   "h3_opts": "all",
   "matmul_quant": "int8",
   "vae_matmul_quant": "none",
-  "h3_vae_backend": "native-stream",
+  "h3_vae_backend": "tiles",
+  "h3_vae_model_path": null,
+  "h3_vae_torch_compile": false,
+  "h3_reference_image_resize_mode": "max",
   "rope_fused": true,
   "transformer_path": "model-cache/base-ref2va",
   "adaln_cache_file": "model-cache/ref2va-21step.safetensors",
-  "h3_features": "full-parallel",
-  "h3_vae_model_path": "weights/native/video_vae",
-  "h3_vae_trust_remote_code": true,
-  "h3_cuda_refiner_ff_chunk_size": 2048
+  "h3_dit_residency": "resident",
+  "h3_refiner_ff_chunk_size": 0
 }

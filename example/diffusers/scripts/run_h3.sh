@@ -37,18 +37,24 @@ case "$duration" in
 esac
 
 preset=${H3_CUDA_PRESET:-none}
-precision=${H3_CUDA_PRECISION:-auto}
-if [[ $backend == cuda && $resolution == 768p && ${H3_FAST:-0} != 1 && $precision == auto ]]; then
+quant=${MATMUL_QUANT:-auto}
+if [[ $backend == cuda && $resolution == 768p && ${H3_FAST:-0} != 1 && $quant == auto ]]; then
   preset=${H3_CUDA_PRESET:-sage-fp8-full-parallel}
-  if [[ $preset != none ]]; then precision=fp8-sage; fi
+  if [[ $preset != none ]]; then quant=fp8; fi
 fi
 if [[ $preset != none ]]; then
   if [[ $backend != cuda || $resolution != 768p || ${H3_FAST:-0} == 1 ]]; then
     echo "The full-parallel preset requires CUDA H3 Base 768p without H3_FAST." >&2
     exit 2
   fi
-  precision=${H3_CUDA_PRECISION:-fp8-sage}
+  quant=${MATMUL_QUANT:-fp8}
 fi
+attention=none
+if [[ $backend == cuda && $resolution == 768p && $quant != none ]]; then
+  attention=cudnn
+  if [[ $preset != none ]]; then attention=sage; fi
+fi
+attention=${ATTENTION_BACKEND:-$attention}
 
 default_steps=50
 if [[ $backend == npu && $resolution == 768p ]]; then default_steps=20; fi
@@ -88,8 +94,8 @@ if [[ ${H3_FAST:-0} == 1 && $backend/$task/$duration/$resolution != cuda/fl2va/5
   echo "H3_FAST=1 selects the measured CUDA FL2VA 5-second 768p profile." >&2
   exit 2
 fi
-if [[ $precision == fp8-sage && ( $backend != cuda || $resolution != 768p || ${H3_FAST:-0} == 1 ) ]]; then
-  echo "fp8-sage requires CUDA Base 768p without H3_FAST or Refiner." >&2
+if [[ $quant == fp8 && ( $backend != cuda || $resolution != 768p || ${H3_FAST:-0} == 1 ) ]]; then
+  echo "matmul_quant=fp8 requires CUDA Base 768p without H3_FAST or Refiner." >&2
   exit 2
 fi
 
@@ -118,13 +124,11 @@ if [[ $backend == npu ]]; then
   export TASK_QUEUE_ENABLE=${TASK_QUEUE_ENABLE:-2}
   export COMBINED_ENABLE=${COMBINED_ENABLE:-1} MEMORY_FRAGMENTATION=${MEMORY_FRAGMENTATION:-1}
   export ENCRYPTION_WEIGHT=${ENCRYPTION_WEIGHT:-false}
-  refiner_chunk=0
-  if [[ $task == ref2va ]]; then refiner_chunk=2048; fi
   launch=(--master_addr=127.0.0.1 --master_port="${MASTER_PORT:-29530}")
   profile=(--transformer_path "$base_transformer" --adaln_cache_file "$base_adaln"
-    --atten vc --h3-opts all --matmul_quant int8 --vae_matmul_quant none --rope_fused
-    --h3_vae_backend native-stream --text_encoder_tp 8 --phaa_num 2
-    --h3_features full-parallel --h3_refiner_ff_chunk_size "$refiner_chunk")
+    --atten vc --h3-opts all --matmul_quant "${MATMUL_QUANT:-int8}" --vae_matmul_quant none --rope_fused
+    --h3_vae_backend tiles --text_encoder_tp 8 --phaa_num 2
+    --h3_dit_residency resident)
 else
   if [[ ${H3_FAST:-0} == 1 ]]; then
     export XGEN_PHAA_DEVICE_JOIN=1 XGEN_PHAA_ASYNC_EXCHANGE=1
@@ -144,18 +148,18 @@ else
   launch=(--standalone)
   profile=(--atten none --matmul_quant none --vae_matmul_quant none --h3_vae_backend legacy
     --text_encoder_tp 8 --phaa_num 4 --h3_cuda_vae_sp)
-  if [[ $resolution == 768p && ( $task != ref2va || $precision != auto || $preset != none ) ]]; then
-    if [[ $precision == auto ]]; then
-      precision=fp8-bf16
+  if [[ $resolution == 768p && ( $task != ref2va || $quant != auto || $preset != none ) ]]; then
+    if [[ $quant == auto ]]; then
+      quant=fp8
     fi
-    profile=(--atten none --matmul_quant none --vae_matmul_quant none --h3_vae_backend legacy
-      --text_encoder_tp 8 --phaa_num 2 --h3_cuda_vae_sp --h3_cuda_precision "$precision")
-    if [[ $precision != none ]]; then
+    profile=(--atten "$attention" --matmul_quant "$quant" --vae_matmul_quant none --h3_vae_backend legacy
+      --text_encoder_tp 8 --phaa_num 2 --h3_cuda_vae_sp)
+    if [[ $quant != none ]]; then
       export NCCL_MAX_CTAS=2
     fi
-    if [[ $precision == fp8-sage ]]; then
+    if [[ $attention == sage ]]; then
       if [[ -n ${PYTORCH_ALLOC_CONF:-} && $PYTORCH_ALLOC_CONF != expandable_segments:True ]]; then
-        echo "fp8-sage standard recipe requires expandable_segments:True; unset conflicting PYTORCH_ALLOC_CONF." >&2
+        echo "Sage attention recipe requires expandable_segments:True; unset conflicting PYTORCH_ALLOC_CONF." >&2
         exit 2
       fi
       export XGEN_PHAA_FP8=1 XGEN_H3_FUSED_OUTPUT_ADALN=1
@@ -181,17 +185,14 @@ if [[ $backend == cuda && $resolution == 768p && ( $preset != none || -n ${H3_CU
     profile+=(--h3_cuda_adaln_dir "$H3_CUDA_ADALN_DIR")
   fi
 fi
-if [[ $backend == cuda && $resolution == 768p && ( $precision == fp8-bf16 || $precision == fp8-sage ) ]]; then
-  profile+=(--h3_vae_backend native-stream)
+if [[ $backend == cuda && $resolution == 768p && $quant == fp8 ]]; then
+  profile+=(--h3_vae_backend tiles)
 fi
 if [[ -n ${H3_VAE_BACKEND:-} ]]; then
   profile+=(--h3_vae_backend "$H3_VAE_BACKEND")
 fi
 if [[ -n ${H3_VAE_MODEL_PATH:-} ]]; then
   profile+=(--h3_vae_model_path "$H3_VAE_MODEL_PATH")
-fi
-if [[ ${H3_VAE_TRUST_REMOTE_CODE:-0} == 1 ]]; then
-  profile+=(--h3_vae_trust_remote_code)
 fi
 
 width=1344 height=768

@@ -12,23 +12,21 @@ import x_diffusers.framework.transformer.minimax_h3 as h3_parallel
 from x_diffusers.adaptor.validation import H3ParallelConfig
 from x_diffusers.adaptor.validation import validate_h3_resident_args as validate_resident_args
 from x_diffusers.adaptor.validation import resolve_parallel_config
-from x_diffusers.adaptor import validation as h3_cuda_precision
+from x_diffusers.adaptor import validation as matmul_quant
 from x_diffusers.framework.transformer.minimax_h3 import LocalSpan
 from x_diffusers.framework.transformer.minimax_h3 import prepare_local
 
 
 def test_shared_layout_accepts_full_condition_profile_without_changing_sp_defaults():
     args=SimpleNamespace(model='MiniMax-H3',dtype='bf16',task_type='ref2va',
-        h3_cuda_precision='fp8-sage',h3_parallel_mode='tp_cp_shared',h3_dit_tp=8,sp=8,
-        text_encoder_tp=8,phaa_num=2,atten='none',matmul_quant='none',
-        h3_tp_comm='fp8',h3_cp_comm='fp8',h3_cuda_input_refiner='cudnn-sp-fp8',
-        h3_cuda_precompute_conditioning=True,h3_cuda_vision_sp=True,
-        h3_cuda_vae_encoder_parallel=True,h3_cuda_audio_encoder_parallel=True,
-        h3_cuda_audio_decoder_parallel='long')
-    assert h3_cuda_precision.resolve_h3_precision(args,'cuda')=='fp8-sage'
+        matmul_quant='fp8',h3_parallel_mode='tp_cp_shared',h3_dit_tp=8,sp=8,
+        text_encoder_tp=8,phaa_num=2,
+        h3_tp_comm='fp8',h3_cp_comm='fp8',
+        atten='sage')
+    assert matmul_quant.resolve_h3_quantization(args,'cuda')=='fp8'
     with patch.object(torch.distributed,'is_initialized',return_value=True), \
          patch.object(torch.distributed,'get_world_size',return_value=8):
-        h3_cuda_precision.validate_h3_precision(args,'cuda')
+        matmul_quant.validate_h3_quantization(args,'cuda')
     original=resolve_parallel_config(SimpleNamespace(),'npu',8)
     assert original==H3ParallelConfig()
 
@@ -110,10 +108,10 @@ def test_reference_audio_staging_always_returns_cpu(fails):
 def test_resident_service_rejects_transport_changes():
     manager=SimpleNamespace(pipe=object(),_h3_parallel_key=H3ParallelConfig('tp_cp',2,4,'bf16','bf16'))
     args=SimpleNamespace(h3_parallel_mode='tp_cp',h3_dit_tp=2,sp=4,h3_tp_comm='fp8',h3_cp_comm='bf16',
-                         h3_cuda_precision='fp8-sage',model='MiniMax-H3',task_type='ref2va',h3_vae_backend='legacy')
+                         matmul_quant='fp8',model='MiniMax-H3',task_type='ref2va',h3_vae_backend='legacy')
     with patch.object(torch.distributed,'is_initialized',return_value=True),patch.object(torch.distributed,'get_world_size',return_value=8):
         with pytest.raises(ValueError,match='Restart the service'):
-            h3_cuda_precision.validate_h3_manager(manager,args,'cuda')
+            matmul_quant.validate_h3_manager(manager,args,'cuda')
 
 
 def test_invalid_packed_index_is_not_silently_filtered():
@@ -172,10 +170,10 @@ def test_resident_manager_reuses_fl2va_but_reloads_ref2va():
 
 
 @pytest.mark.parametrize('change',[dict(h3_dit_tp=1),dict(h3_tp_comm='fp8'),dict(h3_cp_comm='bf16'),
-                                 dict(task_type='ref2va'),dict(h3_parallel_mode='sp'),dict(h3_cuda_precision='fp8-bf16')])
+                                 dict(task_type='ref2va'),dict(h3_parallel_mode='sp'),dict(matmul_quant='none')])
 def test_resident_layout_changes_fail_before_reloading(change):
     values=dict(h3_parallel_mode='tp_cp',h3_dit_tp=2,sp=4,h3_tp_comm='bf16',h3_cp_comm='fp8',
-                h3_cuda_precision='fp8-sage',task_type='t2va')
+                matmul_quant='fp8',task_type='t2va')
     initial=SimpleNamespace(**values)
     validate_resident_args(initial,SimpleNamespace(**(values|dict(task_type='fl2va',frames=362))))
     with pytest.raises(ValueError,match='Restart the manager'):

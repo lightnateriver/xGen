@@ -26,7 +26,7 @@ export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1}"
 export N_NPUS="${N_NPUS:-2}"
 
 export TASK_NAME="${TASK_NAME:-minimax_h3_fl2va_2npu}"
-export H3_VAE_BACKEND="${H3_VAE_BACKEND:-lightning}"
+export H3_VAE_BACKEND="${H3_VAE_BACKEND:-partition}"
 
 MODEL_PATH="${MODEL_PATH:-./weights/MiniMax-H3}"
 FIRST_FRAME="${FIRST_FRAME:-${SCRIPT_DIR}/astronaut.jpg}"

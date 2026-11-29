@@ -2,7 +2,7 @@
 
 [文档目录](README.md) · [模型资产](H3-MODELS.md) · [配置规则](H3-CONFIGURATION.md#priority)
 
-服务复用原 Manager、Pipeline 和模型装配。先复制相应示例 JSON，填写本地模型、可信原生 VAE 和配对 AdaLN 路径；shell 变量不会自动替换 JSON。以下命令每次选择一个实例，从仓库根目录执行。
+服务复用原 Manager、Pipeline 和模型装配。先复制相应示例 JSON，填写本地主模型和配对 AdaLN 路径；VAE 默认按主模型的 Diffusers 组件索引加载，替换组件时才填写 `h3_vae_model_path`。shell 变量不会自动替换 JSON。以下命令每次选择一个实例，从仓库根目录执行。
 
 <a id="routes"></a>
 ## 服务与协议
@@ -14,7 +14,7 @@
 | CUDA Refiner | 独立 packed NVFP4 FL2VA/I2VA 路线，不能套用默认 Base 表 |
 | CUDA MaaS | 真实 Base 768P；IR/2K 模拟仅用于显式开启的接口联调 |
 
-Base 和 Refiner 都有自己的资产、帧数和后端契约。精度、并行、固定模型、LoRA、decoder 和条件重叠属于启动设置；请求不能任意覆盖。
+Base 和 Refiner 都有自己的资产、帧数和后端契约。`matmul_quant`、`atten`、并行、固定模型、LoRA、decoder 和条件重叠属于启动设置；生成请求不能覆盖这些设置。服务外层的 `--matmul_quant` 与 `--atten` 可覆盖启动 JSON，修改后需要重启实例。
 
 <a id="cuda"></a>
 ## CUDA Base
@@ -43,7 +43,7 @@ XGEN_DEVICE=npu torchrun --nproc_per_node=8 --master_addr=127.0.0.1 --master_por
   --host 127.0.0.1 --port 5001
 ```
 
-Ref2VA 改为对应模式及 `h3_npu_ref2va.example.json`。两份示例均使用 `atten=vc`、`h3_opts=all`、20 次实际 Base DiT 和 native-stream。attention/融合在启动 JSON 中修改，不把离线的 `--atten` / `--h3-opts` 直接传给服务外层。
+Ref2VA 改为对应模式及 `h3_npu_b3_ref2va.example.json`。两份示例均使用 `matmul_quant=int8`、`atten=vc`、`h3_opts=all`、20 次实际 Base DiT 和 tiles，整个 Token Refiner 保持 BF16。量化和 attention 可在启动 JSON 中修改，也可由服务外层的同名参数覆盖；融合选项 `h3_opts` 在启动 JSON 中设置，服务外层不接收 `--h3-opts`。
 
 <a id="refiner"></a>
 ## 2K 服务
@@ -112,7 +112,7 @@ Ref2VA 使用独立模式和 `h3_cuda5090_ref2va.example.json`。启动要求 `-
 <a id="delivery"></a>
 ## 输出和生命周期
 
-Native-stream 已编码结果复用原文件发布器，不把占位输出再次编码。请求使用独立暂存文件，校验后原子发布，失败清理暂存文件。MaaS 输出目录遵循 Python 临时目录设置，`TMPDIR` 可由部署环境指定。
+Tiles 已编码结果复用原文件发布器，不把占位输出再次编码。请求使用独立暂存文件，校验后原子发布，失败清理暂存文件。MaaS 输出目录遵循 Python 临时目录设置，`TMPDIR` 可由部署环境指定。
 
 15 秒在线交付 360 帧，视频和音频按输出契约裁剪；5/10 秒及离线入口可能保留模型原生 padding，不能一律断言为时长×24。在线完成、文件成功下载、完整解码和人工质量评审分别检查。
 

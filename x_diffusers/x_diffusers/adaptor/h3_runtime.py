@@ -120,7 +120,7 @@ def run_video_request(pipe, args, parameters, *, output):
         fusion_context(transformer),
         condition_context,
     ):
-        if getattr(args, "h3_cuda_precompute_conditioning", False):
+        if getattr(transformer, "_h3_precompute_conditioning", False) is True:
             from x_diffusers.framework.transformer.minimax_h3 import request_conditioning
 
             with request_conditioning(transformer):

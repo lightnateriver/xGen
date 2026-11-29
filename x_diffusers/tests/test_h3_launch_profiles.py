@@ -20,7 +20,7 @@ keys=['XGEN_DEVICE','XGEN_PHAA_FP8','XGEN_H3_FUSED_OUTPUT_ADALN','PYTORCH_CUDA_A
 print(json.dumps(dict(args=sys.argv[1:],env={k:os.environ.get(k) for k in keys})))
 ''')
     stub.chmod(0o755)
-    env={key:value for key,value in os.environ.items() if not key.startswith(('H3_','XGEN_','PYTORCH_'))}
+    env={key:value for key,value in os.environ.items() if not key.startswith(('H3_','XGEN_','PYTORCH_')) and key not in ('MATMUL_QUANT','ATTENTION_BACKEND')}
     env.update(PATH=str(tmp_path)+':'+env['PATH'],PROMPT_FILE=str(prompt),OUTPUT_PATH=str(tmp_path/'out.mp4'))
     return env
 
@@ -28,20 +28,20 @@ print(json.dumps(dict(args=sys.argv[1:],env={k:os.environ.get(k) for k in keys})
 @pytest.mark.parametrize('backend,task,precision',[
     ('cuda','t2va',None),('cuda','i2va',None),('cuda','r2va',None),('cuda','t2va','none'),
     ('npu','t2va',None),('npu','i2va',None),('npu','r2va',None),
-    ('cuda','t2va','fp8-sage'),('cuda','i2va','fp8-sage'),
+    ('cuda','t2va','fp8'),('cuda','i2va','fp8'),
 ])
 def test_launcher_profile_contract(launch_env,backend,task,precision,monkeypatch):
     env=launch_env
-    if precision:env['H3_CUDA_PRECISION']=precision
+    if precision:env['MATMUL_QUANT']=precision
     # Old transport settings are cleared; the Sage preset must restore its own.
     env['XGEN_PHAA_FP8']='1'
     command=['bash','example/diffusers/scripts/run_h3.sh',backend,task,'5','768p']
     result=json.loads(subprocess.check_output(command,cwd=ROOT,env=env,text=True))
     args,actual=result['args'],result['env']
     if backend=='cuda':
-        assert args[args.index('--h3_cuda_precision')+1]==(precision or 'fp8-sage')
-    else:assert '--h3_cuda_precision' not in args
-    if backend=='cuda' and precision in (None,'fp8-sage'):
+        assert args[args.index('--matmul_quant')+1]==(precision or 'fp8')
+    else:assert args[args.index('--matmul_quant')+1]=='int8'
+    if backend=='cuda' and precision is None:
         assert actual['XGEN_PHAA_FP8']==actual['XGEN_H3_FUSED_OUTPUT_ADALN']=='1'
         assert actual['PYTORCH_CUDA_ALLOC_CONF']=='expandable_segments:True'
         assert actual['NCCL_MAX_CTAS']=='2'
@@ -53,19 +53,20 @@ def test_launcher_profile_contract(launch_env,backend,task,precision,monkeypatch
     if backend=='npu':
         assert args[args.index('--atten')+1]=='vc'
         assert args[args.index('--h3-opts')+1]=='all'
-        assert args[args.index('--h3_vae_backend')+1]=='native-stream'
+        assert args[args.index('--h3_vae_backend')+1]=='tiles'
         assert args[args.index('--vae_matmul_quant')+1]=='none'
         assert args[args.index('--matmul_quant')+1]=='int8'
-        assert args[args.index('--h3_features')+1]=='full-parallel'
-        assert args[args.index('--h3_refiner_ff_chunk_size')+1]==('2048' if task=='r2va' else '0')
+        assert args[args.index('--h3_dit_residency')+1]=='resident'
+        assert '--h3_refiner_ff_chunk_size' not in args
         assert args[args.index('--adaln_cache_file')+1].endswith('-21step.safetensors')
         # Validate the emitted recipe, including workflow-specific guards.
         import sys
         from x_diffusers.adaptor.config import parse_args
-        from x_diffusers.adaptor.validation import resolve_h3_precision as resolve
+        from x_diffusers.adaptor.validation import resolve_h3_quantization as resolve
         monkeypatch.setattr(sys,'argv',['infer.py',*args[args.index('--model'):]])
         parsed=parse_args()
         assert resolve(parsed,'npu')=='none'
+        assert parsed.h3_cuda_refiner_ff_chunk_size==0
         from x_diffusers.adaptor.validation import validate_h3_npu_fusions as validate
         from x_diffusers.adaptor.config import H3_NPU_FUSION_FEATURES as H3_FUSION_FEATURES
         assert validate(parsed,'npu')==H3_FUSION_FEATURES
@@ -107,8 +108,8 @@ def test_npu_refiner_does_not_inherit_base_vc_recipe(launch_env):
 def test_npu_explicit_steps_and_backend_rollback(launch_env):
     launch_env['H3_BASE_STEPS']='50'
     command=['bash','example/diffusers/scripts/run_h3.sh','npu','r2va','5','768p','ref.png',
-             '--','--h3_vae_backend','lightning','--vae_matmul_quant','int8',
-             '--h3_features','none','--h3_refiner_ff_chunk_size','0']
+             '--','--h3_vae_backend','partition','--vae_matmul_quant','int8',
+             '--h3_dit_residency','reference','--h3_refiner_ff_chunk_size','0']
     args=json.loads(subprocess.check_output(command,cwd=ROOT,env=launch_env,text=True))['args']
     assert args[args.index('--num_inference_steps')+1]=='50'
     assert args[args.index('--adaln_cache_file')+1].endswith('-51step.safetensors')
@@ -119,14 +120,14 @@ def test_npu_explicit_steps_and_backend_rollback(launch_env):
     ('npu','t2va','768p'),('cuda','i2va','2k'),
 ])
 def test_sage_rejects_unsupported_launcher_routes(launch_env,backend,task,resolution):
-    launch_env['H3_CUDA_PRECISION']='fp8-sage'
+    launch_env['MATMUL_QUANT']='fp8'
     result=subprocess.run(['bash','example/diffusers/scripts/run_h3.sh',backend,task,'5',resolution],
                           cwd=ROOT,env=launch_env,text=True,capture_output=True)
-    assert result.returncode==2 and 'fp8-sage' in result.stderr
+    assert result.returncode==2 and 'fp8' in result.stderr
 
 
 def test_sage_rejects_conflicting_allocator(launch_env):
-    launch_env.update(H3_CUDA_PRECISION='fp8-sage',PYTORCH_ALLOC_CONF='expandable_segments:False')
+    launch_env.update(MATMUL_QUANT='fp8',ATTENTION_BACKEND='sage',PYTORCH_ALLOC_CONF='expandable_segments:False')
     result=subprocess.run(['bash','example/diffusers/scripts/run_h3.sh','cuda','t2va','5','768p'],
                           cwd=ROOT,env=launch_env,text=True,capture_output=True)
     assert result.returncode==2 and 'PYTORCH_ALLOC_CONF' in result.stderr
@@ -134,14 +135,29 @@ def test_sage_rejects_conflicting_allocator(launch_env):
 
 def test_cuda5090_r2va_preset_and_explicit_overrides(launch_env):
     command=['bash','example/diffusers/scripts/run_h3.sh','cuda-5090','r2va','5','768p','ref.png',
-             '--','--no-h3_cuda_local_input','--h3_cuda_input_refiner_ffn','bf16']
+             '--','--h3_dit_residency','conditioning','--matmul_quant','none']
     result=json.loads(subprocess.check_output(command,cwd=ROOT,env=launch_env,text=True))
     args=result['args']
     assert args[args.index('--h3_cuda_preset')+1]=='sage-fp8-full-parallel'
-    assert args[-3:]==['--no-h3_cuda_local_input','--h3_cuda_input_refiner_ffn','bf16']
+    assert args[-4:]==['--h3_dit_residency','conditioning','--matmul_quant','none']
     launch_env['H3_CUDA_PRESET']='none'
     result=json.loads(subprocess.check_output(command,cwd=ROOT,env=launch_env,text=True))
     assert result['args'][result['args'].index('--h3_cuda_preset')+1]=='none'
+
+
+@pytest.mark.parametrize('chunk',[0,2048,8192])
+def test_cuda5090_ffn_chunking_is_only_enabled_by_explicit_input(launch_env,chunk):
+    from x_diffusers.adaptor.config import parse_args
+    from x_diffusers.adaptor.validation import resolve_h3_quantization
+
+    command=['bash','example/diffusers/scripts/run_h3.sh','cuda-5090','r2va','5','768p','ref.png',
+             '--','--h3_refiner_ff_chunk_size',str(chunk)]
+    argv=json.loads(subprocess.check_output(command,cwd=ROOT,env=launch_env,text=True))['args']
+    assert argv.count('--h3_refiner_ff_chunk_size')==1
+    args=parse_args(argv=argv[argv.index('--model'):],bootstrap_environment=False)
+    assert resolve_h3_quantization(args,'cuda')=='fp8'
+    assert args.atten=='sage'
+    assert args.h3_cuda_refiner_ff_chunk_size==chunk
 
 
 @pytest.mark.parametrize('task',['t2va','i2va'])
@@ -151,7 +167,8 @@ def test_cuda5090_all_workflows_select_new_default(launch_env,task):
     args=result['args']
     assert args[args.index('--h3_cuda_preset')+1]=='sage-fp8-full-parallel'
     assert args[args.index('--h3_cuda_adaln_mode')+1]=='auto'
-    assert args[args.index('--h3_cuda_precision')+1]=='fp8-sage'
+    assert args[args.index('--matmul_quant')+1]=='fp8'
+    assert args[args.index('--atten')+1]=='sage'
 
 
 @pytest.mark.parametrize('backend,task,resolution',[
@@ -164,7 +181,7 @@ def test_full_parallel_wrong_route_fails_before_launch(launch_env,backend,task,r
 
 
 def test_table_options_are_independent_of_full_preset(launch_env):
-    launch_env.update(H3_CUDA_PRECISION='fp8-bf16', H3_CUDA_ADALN_MODE='table',
+    launch_env.update(MATMUL_QUANT='fp8', H3_CUDA_ADALN_MODE='table',
                       H3_CUDA_ADALN_DIR='model-cache/custom')
     result=json.loads(subprocess.check_output(['bash','example/diffusers/scripts/run_h3.sh',
         'cuda','t2va','5','768p'],cwd=ROOT,env=launch_env,text=True))

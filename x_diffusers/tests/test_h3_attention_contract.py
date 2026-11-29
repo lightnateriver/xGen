@@ -138,7 +138,7 @@ class ContractTests(unittest.TestCase):
 
     def test_optional_attention_preserves_legacy_and_installs_only_when_selected(self):
         # Check the actual installation boundary rather than freezing unrelated
-        # VAE source bytes to a release before native-stream support existed.
+        # VAE source bytes to a release before tiles support existed.
         before = set(sys.modules)
         configure_h3_attention(object(), SimpleNamespace(h3_attention='legacy'))
         self.assertNotIn('x_diffusers.framework.transformer.minimax_h3', set(sys.modules)-before)

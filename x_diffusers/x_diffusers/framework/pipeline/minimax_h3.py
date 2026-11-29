@@ -683,7 +683,6 @@ from x_diffusers.framework.h3_config import H3ExecutionOptions
 
 from x_diffusers.framework.offload import retain_module
 from x_diffusers.framework.vae.minimax_h3 import offload_audio
-from x_diffusers.framework.h3_config import condition_parallel_key
 
 
 
@@ -726,80 +725,25 @@ def configure_model(pipe, options: H3ExecutionOptions, device):
             from x_diffusers.framework.transformer.minimax_h3 import install_pair_parallel
 
             install_pair_parallel(model)
-    for name in ("local_input", "local_output"):
-        setattr(
-            model, "_h3_cuda_" + name, bool(getattr(options, "h3_cuda_" + name, False))
-        )
-    if model._h3_cuda_local_input:
-        for block in model.transformer_blocks:
-            block.attn._h3_tp_cp = True
-    model._h3_precompute_conditioning = bool(
-        getattr(options, "h3_cuda_precompute_conditioning", False)
-    )
-    if getattr(options, "h3_cuda_input_refiner", "none") != "none":
-        from x_diffusers.framework.transformer.minimax_h3 import install_input_refiner
+    from x_diffusers.framework.transformer.minimax_h3 import configure_execution_defaults
 
-        install_input_refiner(
-            model,
-            options.h3_cuda_input_refiner,
-            sp=options.h3_cuda_input_refiner_sp,
-            attention=options.h3_cuda_input_refiner_attention,
-            ffn=options.h3_cuda_input_refiner_ffn,
-        )
-    if getattr(options, "h3_cuda_refiner_ff_chunk_size", 0):
-        from x_diffusers.framework.transformer.minimax_h3 import install_ff_chunking
-
-        install_ff_chunking(model, options.h3_cuda_refiner_ff_chunk_size)
+    configure_execution_defaults(model, options)
     # Keep original modules/quantization; remove competing offload hooks only
     # after existing quantization has run. Subsequent requests reuse weights.
-    if not getattr(options, "h3_refiner", False):
+    if not options.h3_refiner and not options.fsdp and not options.inf_vram_blocks_num:
         retain_module(model, torch.device(device))
-    model._h3_portable_scheduling = True
     logger.info(
-        "H3 portable scheduling installed: backend=%s mode=%s conditioning=%s",
+        "H3 component defaults configured: backend=%s mode=%s conditioning=%s",
         torch.device(device).type,
         getattr(options, "h3_parallel_mode", "sp"),
-        model._h3_precompute_conditioning,
+        getattr(model, "_h3_precompute_conditioning", False),
     )
 
 
-def configure_components(pipe, options: H3ExecutionOptions, device):
-    import torch
+def configure_request_lifecycle(pipe, options: H3ExecutionOptions, device):
     from functools import wraps
-    from x_diffusers.framework.vae.minimax_h3 import install_condition_parallel
-
-    coordinator_owned = bool(getattr(options, "h3_refiner", False))
-    if not coordinator_owned and getattr(
-        options, "h3_cuda_vae_encoder_parallel", False
-    ):
-        # Quantization may create CPU decoder buffers after the loader's VAE
-        # transfer. The encoder's root offload hook makes pipeline.to() skip
-        # this complete VAE, so finish the native decoder transfer first.
-        pipe.vae.decoder.to(device)
-        pipe.vae.post_quant_conv.to(device)
-    install_condition_parallel(
-        pipe, options, device, stage_weights=not coordinator_owned
-    )
-    if not coordinator_owned and (
-        getattr(options, "h3_cuda_audio_encoder_parallel", False)
-        or getattr(options, "h3_cuda_audio_decoder_parallel", "none") != "none"
-    ):
-        # Reference encoding returns audio weights to CPU. The native decoder
-        # has no onload hook, unlike the CUDA FP8 recipe's decoder wrapper.
-        from x_diffusers.framework.vae.minimax_h3 import offload_audio
-
-        audio = pipe.audio_vae
-        original_audio_decode = audio.decode
-
-        @wraps(original_audio_decode)
-        def decode_audio(*values, **kwargs):
-            audio.to(torch.device(device))
-            try:
-                return original_audio_decode(*values, **kwargs)
-            finally:
-                offload_audio(audio)
-
-        audio.decode = decode_audio
+    if options.matmul_quant == "fp8":
+        return  # prepare_vaes already owns FP8 decode staging and cleanup.
     if getattr(options, "h3_cuda_conditioning_offload", False):
         install_conditioning_staging(
             pipe,
@@ -835,19 +779,18 @@ def prepare_vaes(pipe, options, device):
     from x_diffusers.framework.vae.minimax_h3 import install_cpu_decode_chunks
     from x_diffusers.framework.vae.minimax_h3 import install_staged_decoder
 
-    omni_decode = getattr(options, "h3_vae_backend", "legacy") == "native-stream"
-    if not omni_decode:
+    stream_decode = getattr(options, "h3_vae_backend", "legacy") == "tiles"
+    if not stream_decode:
         install_cpu_decode_chunks(pipe.vae)
         pipe._h3_cuda_cpu_decode_chunks = True
-    apply_group_offloading(
-        pipe.vae,
-        offload_type="leaf_level",
-        onload_device=device,
-        offload_device=torch.device("cpu"),
-        use_stream=False,
-        low_cpu_mem_usage=True,
-    )
-    if not omni_decode:
+        apply_group_offloading(
+            pipe.vae,
+            offload_type="leaf_level",
+            onload_device=device,
+            offload_device=torch.device("cpu"),
+            use_stream=False,
+            low_cpu_mem_usage=True,
+        )
         install_staged_decoder(pipe.vae, device, retain_module)
     # Audio weight_norm pre-hooks run before leaf onload hooks. Move the complete
     # module before decode instead, as required by its upstream offload contract.
@@ -864,6 +807,7 @@ def prepare_vaes(pipe, options, device):
             offload_audio(audio)
 
     audio.decode = decode_audio
+    audio._h3_decode_staged = True
     original = pipe.vae.decode
 
     def prepare_video_decode():
@@ -893,7 +837,7 @@ def prepare_vaes(pipe, options, device):
             event,
         )
 
-    # Both old and native decoders must release request-scoped conditioning
+    # Both decode backends must release request-scoped conditioning
     # and reclaim unused allocations before staging decoder weights.
     pipe._h3_prepare_video_decode = prepare_video_decode
 
@@ -917,13 +861,6 @@ def prepare_vaes(pipe, options, device):
             device,
             defer_until_dit=bool(getattr(options, "h3_cuda_reference_offload", False)),
         )
-    if (
-        any(condition_parallel_key(options)[:3])
-        or condition_parallel_key(options)[-1] != "none"
-    ):
-        from x_diffusers.framework.vae.minimax_h3 import install_condition_parallel
-
-        install_condition_parallel(pipe, options, device)
     logger.info(
         "H3 CUDA VAE backend=%s; DiT resident blocks remain on device through decode",
         getattr(options, "h3_vae_backend", "legacy"),

@@ -2,9 +2,11 @@
 from importlib import import_module
 
 import ast
+import json
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 import sys
+import tempfile
 from types import MethodType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -78,6 +80,12 @@ class ModelBoundaryTests(unittest.TestCase):
 
 class VaeBoundaryTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.native_path = str(Path(directory.name).resolve())
+        (Path(self.native_path) / 'config.json').write_text(json.dumps({
+            '_class_name': 'AutoencoderKLMiniMaxH3'
+        }))
         self.dist = SimpleNamespace(is_initialized=lambda: False)
         self.torch = SimpleNamespace(
             distributed=self.dist, compile=Mock(side_effect=lambda fn, **kw: fn)
@@ -107,14 +115,13 @@ class VaeBoundaryTests(unittest.TestCase):
             model="MiniMax-H3",
             h3_vae_backend="legacy",
             h3_vae_model_path=None,
-            h3_vae_trust_remote_code=False,
             vae_lightning="none",
             sp=8,
         )
         values.update(overrides)
         return SimpleNamespace(**values)
 
-    def test_legacy_and_lightning_do_not_load_native_decoder(self):
+    def test_legacy_and_partition_do_not_load_tiles_decoder(self):
         factory = Mock(
             side_effect=AssertionError("native decoder should stay unloaded")
         )
@@ -122,12 +129,12 @@ class VaeBoundaryTests(unittest.TestCase):
             sys.modules,
             {
                 "x_diffusers.framework.vae.minimax_h3": SimpleNamespace(
-                    OmniH3Decoder=factory
+                    H3StreamDecoder=factory
                 )
             },
         ):
             for backend in ("cuda", "npu"):
-                for selected in ("legacy", "lightning"):
+                for selected in ("legacy", "partition"):
                     args = self.options(h3_vae_backend=selected)
                     pipe = SimpleNamespace()
                     _parameter_validation.validate_h3_vae(args, backend)
@@ -135,46 +142,48 @@ class VaeBoundaryTests(unittest.TestCase):
                     self.assertFalse(hasattr(pipe, "_h3_vae_decode_backend"))
                     self.assertEqual(
                         args.vae_lightning,
-                        "decoder" if selected == "lightning" else "none",
+                        "decoder" if selected == "partition" else "none",
                     )
         factory.assert_not_called()
 
-    def test_native_decoder_is_reused_and_reconfiguration_requires_restart(self):
+    def test_tiles_decoder_is_reused_and_reconfiguration_requires_restart(self):
         args = self.options(
-            h3_vae_backend="native-stream",
-            h3_vae_model_path="weights/vae",
-            h3_vae_trust_remote_code=True,
+            h3_vae_backend="tiles",
+            h3_vae_model_path=self.native_path,
             h3_vae_torch_compile=True,
         )
-        installed = SimpleNamespace(
-            path=args.h3_vae_model_path, torch_compile_enabled=True
-        )
+        vae = object()
+        installed = SimpleNamespace(vae=vae, torch_compile_enabled=True)
         factory = Mock(return_value=installed)
         with patch.dict(
             sys.modules,
             {
                 "x_diffusers.framework.vae.minimax_h3": SimpleNamespace(
-                    OmniH3Decoder=factory
+                    H3StreamDecoder=factory
                 )
             },
         ):
             _parameter_validation.validate_h3_vae(args, "cuda")
-            pipe = SimpleNamespace()
+            pipe = SimpleNamespace(vae=vae, pixel_mean=(.485,.456,.406), pixel_std=(.229,.224,.225))
             self.configure_vae(pipe, args, "cuda:0")
             self.configure_vae(pipe, args, "cuda:0")
             factory.assert_called_once_with(
-                "weights/vae",
+                vae,
                 "cuda:0",
-                trust_remote_code=True,
+                pixel_mean=pipe.pixel_mean,
+                pixel_std=pipe.pixel_std,
                 fp16_linears=True,
                 torch_compile=True,
             )
-            args.h3_vae_model_path = "other"
+            other = Path(self.native_path) / "other"
+            other.mkdir()
+            (other / "config.json").write_bytes((Path(self.native_path) / "config.json").read_bytes())
+            args.h3_vae_model_path = str(other)
             with self.assertRaisesRegex(ValueError, "Restart"):
                 self.configure_vae(pipe, args, "cuda:0")
 
     def test_compiler_validation_precedes_mechanism_and_wrapping_is_idempotent(self):
-        args = self.options(h3_vae_backend="native-stream", h3_vae_torch_compile=True)
+        args = self.options(h3_vae_backend="tiles", h3_vae_torch_compile=True)
         with self.assertRaisesRegex(ValueError, "CUDA-only"):
             _parameter_validation.validate_h3_vae_compile(args, "npu")
         self.torch.compile.assert_not_called()
@@ -184,11 +193,10 @@ class VaeBoundaryTests(unittest.TestCase):
         self.assertEqual(decoder.forward(3), 4)
         self.torch.compile.assert_called_once()
 
-    def test_native_decoder_rejects_partial_distributed_world(self):
+    def test_tiles_decoder_rejects_partial_distributed_world(self):
         args = self.options(
-            h3_vae_backend="native-stream",
-            h3_vae_model_path="weights/vae",
-            h3_vae_trust_remote_code=True,
+            h3_vae_backend="tiles",
+            h3_vae_model_path=self.native_path,
         )
         self.dist.is_initialized = lambda: True
         self.dist.get_world_size = lambda: 4
@@ -247,7 +255,7 @@ class LegacyCodecTests(unittest.TestCase):
             self.assertIs(call(block, pipe, state), original.return_value)
             original.assert_called_once_with(block, pipe, state)
 
-    def test_native_decoder_routes_before_legacy_controls(self):
+    def test_tiles_decoder_routes_before_legacy_controls(self):
         backend = SimpleNamespace(
             decode_step=Mock(return_value=object()),
             decode_video=Mock(return_value=object()),

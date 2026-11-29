@@ -66,7 +66,7 @@ class InferenceManager(object):
             "h3_nvfp4_resident",
             "h3_nvfp4_compile",
             "h3_cuda_vae_sp",
-            "h3_cuda_precision",
+            "matmul_quant",
             "h3_parallel_mode",
             "h3_dit_tp",
             "h3_tp_comm",
@@ -452,7 +452,7 @@ class InferenceManager(object):
         fps = getattr(args, "save_fps", None) or 24
 
         cmd = InferenceManager._build_ffmpeg_cmd(width, height, fps, audio_path, args.save_path)
-        if getattr(args, "h3_cuda_precision", "none") != "none":
+        if getattr(args, "matmul_quant", "none") != "none":
             cmd[cmd.index("-preset") + 1] = "veryfast"
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         for frame in frames:
@@ -690,7 +690,7 @@ class InferenceManager(object):
             from x_diffusers.adaptor.validation import validate_h3_overlap_manager as validate_manager
             validate_manager(self, args, device_type())
         from x_diffusers.adaptor.validation import h3_needs_resolution as needs_resolution
-        if needs_resolution(args) or getattr(self, '_h3_cuda_precision_key', None) in ('fp8-bf16', 'fp8-sage'):
+        if needs_resolution(args) or getattr(self, '_h3_matmul_quant_key', None) == 'fp8':
             from x_diffusers.adaptor.validation import validate_h3_manager as validate_manager
 
             validate_manager(self, args, device_type())

@@ -9,6 +9,7 @@ import fnmatch
 import json
 import subprocess
 from x_diffusers.adaptor.config import (H3_REFERENCE_IMAGE_EXTS, H3_REFERENCE_VIDEO_EXTS, H3_REFERENCE_AUDIO_EXTS, H3_REFERENCE_LIMITS, H3_REFERENCE_MAX_FILES, H3_REFERENCE_MIN_SECONDS, H3_REFERENCE_MAX_SECONDS)
+from x_diffusers.adaptor.config import H3_REFERENCE_IMAGE_RESIZE_DEFAULT
 from x_diffusers.framework.h3_config import REFERENCE_RESIZE_MODES
 
 
@@ -18,12 +19,12 @@ import os
 from pathlib import Path
 from x_diffusers.framework.h3_config import H3ParallelSettings
 from x_diffusers.adaptor.config import (
+    H3_VAE_BACKENDS,
     H3_CUDA_PRESETS,
     H3_CUDA_BOOL_OPTIONS,
     H3_CUDA_STARTUP_OPTIONS,
-    H3_FEATURE_BOOL_FIELDS,
-    H3_FEATURE_VALUE_FIELDS,
-    H3_FEATURE_ALIASES,
+    H3_OPTION_ALIASES,
+    H3_RETIRED_OPTIONS,
     H3_NPU_FUSION_FEATURES,
 )
 
@@ -209,8 +210,7 @@ def validate_h3_overlap_manager(manager, args, backend):
     manager._h3_condition_overlap_key = key
 
 
-def h3_local_io_default(mode):
-    return mode in ("tp_cp", "tp_cp_shared")
+
 
 
 def select_h3_default_recipe(args, backend):
@@ -219,16 +219,14 @@ def select_h3_default_recipe(args, backend):
         backend != "cuda"
         or getattr(args, "model", None) != "MiniMax-H3"
         or getattr(args, "task_type", None) not in ("t2va", "fl2va", "ref2va")
-        or (getattr(args, "h3_cuda_precision", "auto") != "auto")
+        or (getattr(args, "matmul_quant", None) is not None)
         or (getattr(args, "h3_cuda_preset", None) is not None)
-        or (getattr(args, "h3_features", None) not in (None, "none"))
         or (getattr(args, "h3_parallel_mode", "sp") != "sp")
         or (getattr(args, "h3_cuda_linear_tp", 1) != 1)
         or (getattr(args, "sp", 1) != 8)
         or (getattr(args, "text_encoder_tp", 1) != 8)
         or (getattr(args, "dtype", "bf16") != "bf16")
-        or (getattr(args, "atten", "none") != "none")
-        or (getattr(args, "matmul_quant", "none") != "none")
+        or (getattr(args, "atten", None) not in (None, "none", "sage", "cudnn"))
         or (getattr(args, "h3_attention", "legacy") != "legacy")
         or (getattr(args, "phaa_num", 0) is None)
     ):
@@ -256,8 +254,8 @@ def resolve_h3_options(args, backend):
     if not hasattr(args, "_h3_residency_explicit"):
         args._h3_residency_explicit = getattr(
             args, "h3_cuda_dit_residency", None
-        ) not in (None, "inherit")
-    resolve_h3_feature_defaults(args)
+        ) is not None
+    reject_retired_h3_options(vars(args))
     select_h3_default_recipe(args, backend)
     preset = getattr(args, "h3_cuda_preset", None) or "none"
     if preset not in H3_CUDA_PRESETS:
@@ -273,8 +271,8 @@ def resolve_h3_options(args, backend):
             raise ValueError(
                 "sage-fp8-full-parallel requires CUDA H3 T2VA/FL2VA/Ref2VA"
             )
-        if getattr(args, "h3_cuda_precision", "auto") == "auto":
-            args.h3_cuda_precision = "fp8-sage"
+        if getattr(args, "matmul_quant", None) is None:
+            args.matmul_quant = "fp8"
         for key, value in (
             ("NCCL_MAX_CTAS", "2"),
             ("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True"),
@@ -283,6 +281,10 @@ def resolve_h3_options(args, backend):
         ):
             environment[key] = os.environ.get(key, value)
     args.h3_cuda_preset = preset
+    if getattr(args, "atten", None) is None:
+        args.atten = "sage" if full else "none"
+    if backend != "cuda" and args.atten == "cudnn":
+        raise ValueError("atten=cudnn is CUDA-only")
     mode = getattr(args, "h3_parallel_mode", "sp")
     alias = getattr(args, "h3_cuda_linear_tp", 1)
     if type(alias) is not int or alias not in (1, 2):
@@ -298,73 +300,17 @@ def resolve_h3_options(args, backend):
             )
         args.h3_parallel_mode, args.h3_dit_tp = mode = ("tp_sp", 2)
         args.h3_cuda_linear_tp = 1
-    defaults = dict(
-        h3_cuda_local_input=h3_local_io_default(mode),
-        h3_cuda_local_output=h3_local_io_default(mode),
-    )
     for key in H3_CUDA_BOOL_OPTIONS:
-        if key in (
-            "h3_cuda_phaa_fp8",
-            "h3_cuda_phaa_direct_pack",
-            "h3_cuda_input_refiner_sp",
-        ):
+        if key in ("h3_cuda_phaa_fp8", "h3_cuda_phaa_direct_pack"):
             continue
         value = getattr(args, key, None)
-        if value is None:
-            value = defaults.get(key, False) or (
-                full
-                and key
-                in (
-                    "h3_cuda_local_input",
-                    "h3_cuda_local_output",
-                    "h3_cuda_precompute_conditioning",
-                    "h3_cuda_vision_sp",
-                    "h3_cuda_vae_encoder_parallel",
-                    "h3_cuda_audio_encoder_parallel",
-                )
-            )
-        if type(value) is not bool:
+        if value is not None and type(value) is not bool:
             raise ValueError(key + " must be boolean")
-        setattr(args, key, value)
-    old = getattr(args, "h3_cuda_input_refiner", None)
-    legacy = {
-        "none": (False, "legacy", "bf16"),
-        "cudnn-sp": (True, "cudnn", "bf16"),
-        "cudnn-sp-fp8": (True, "cudnn", "fp8"),
-    }
-    if old not in (None, "custom", *legacy):
-        raise ValueError("Unknown h3_cuda_input_refiner profile")
-    inherited = legacy.get(old, (True, "cudnn", "fp8") if full else legacy["none"])
-    for key, default in zip(
-        (
-            "h3_cuda_input_refiner_sp",
-            "h3_cuda_input_refiner_attention",
-            "h3_cuda_input_refiner_ffn",
-        ),
-        inherited,
-    ):
-        value = getattr(args, key, None)
-        setattr(args, key, default if value is None else value)
-    if (
-        type(args.h3_cuda_input_refiner_sp) is not bool
-        or args.h3_cuda_input_refiner_attention not in ("legacy", "cudnn")
-        or args.h3_cuda_input_refiner_ffn not in ("bf16", "fp8")
-    ):
-        raise ValueError("Invalid input Token Refiner SP/attention/FFN configuration")
-    effective = (
-        args.h3_cuda_input_refiner_sp,
-        args.h3_cuda_input_refiner_attention,
-        args.h3_cuda_input_refiner_ffn,
-    )
-    args.h3_cuda_input_refiner = next(
-        (name for name, value in legacy.items() if value == effective), "custom"
-    )
-    if getattr(args, "h3_cuda_audio_decoder_parallel", None) is None:
-        args.h3_cuda_audio_decoder_parallel = "long" if full else "none"
-    residency = getattr(args, "h3_cuda_dit_residency", None) or "inherit"
-    if residency not in ("inherit", "resident", "conditioning", "reference"):
-        raise ValueError("Invalid H3 DiT residency policy")
-    if residency != "inherit":
+        setattr(args, key, False if value is None else value)
+    residency = getattr(args, "h3_cuda_dit_residency", None)
+    if residency is not None and residency not in ("resident", "conditioning", "reference"):
+        raise ValueError("H3 DiT residency must be resident, conditioning or reference")
+    if residency is not None:
         expected = (residency != "resident", residency == "reference")
         actual = (args.h3_cuda_conditioning_offload, args.h3_cuda_reference_offload)
         if any(actual) and actual != expected:
@@ -383,7 +329,7 @@ def resolve_h3_options(args, backend):
         (
             "h3_cuda_phaa_fp8",
             "XGEN_PHAA_FP8",
-            full and getattr(args, "h3_cuda_precision", "none") != "fp8-bf16",
+            full,
         ),
         ("h3_cuda_phaa_direct_pack", "XGEN_PHAA_FP8_MIXED_STRIDES", full),
     ):
@@ -455,6 +401,8 @@ def h3_startup_key(args):
                 "sp",
                 "text_encoder_tp",
                 "dtype",
+                "fsdp",
+                "inf_vram_blocks_num",
                 "atten",
                 "matmul_quant",
                 "vae_matmul_quant",
@@ -471,10 +419,6 @@ def h3_startup_key(args):
         values
         + runtime
         + (
-            (
-                "_h3_residency_explicit",
-                bool(getattr(args, "_h3_residency_explicit", False)),
-            ),
             ("model", getattr(args, "model", None)),
             ("weights", getattr(args, "pretrained_model_name_or_path", None)),
             (
@@ -487,20 +431,14 @@ def h3_startup_key(args):
 
 def h3_needs_resolution(args):
     return (
-        getattr(args, "h3_features", None) not in (None, "none")
+        getattr(args, "model", None) == "MiniMax-H3"
         or getattr(args, "h3_cuda_adaln_mode", None) not in (None, "auto")
         or bool(getattr(args, "h3_cuda_adaln_dir", None))
-        or (getattr(args, "h3_cuda_precision", "auto") != "none")
+        or getattr(args, "matmul_quant", None) == "fp8"
+        or bool(set(vars(args)).intersection(H3_RETIRED_OPTIONS))
         or any((getattr(args, key, None) is not None for key in H3_CUDA_BOOL_OPTIONS))
         or (getattr(args, "h3_cuda_preset", None) not in (None, "none"))
-        or (getattr(args, "h3_cuda_dit_residency", None) not in (None, "inherit"))
-        or (getattr(args, "h3_cuda_input_refiner", None) not in (None, "none"))
-        or (
-            getattr(args, "h3_cuda_input_refiner_attention", None)
-            not in (None, "legacy")
-        )
-        or (getattr(args, "h3_cuda_input_refiner_ffn", None) not in (None, "bf16"))
-        or (getattr(args, "h3_cuda_audio_decoder_parallel", None) not in (None, "none"))
+        or getattr(args, "h3_cuda_dit_residency", None) is not None
         or bool(getattr(args, "h3_cuda_refiner_ff_chunk_size", 0))
         or bool(getattr(args, "h3_vae_torch_compile", False))
     )
@@ -512,197 +450,58 @@ def commit_h3_environment(args):
         os.environ[name] = value
 
 
-H3_CONDITION_PARALLEL = (
-    "h3_cuda_vision_sp",
-    "h3_cuda_vae_encoder_parallel",
-    "h3_cuda_audio_encoder_parallel",
-    "h3_cuda_audio_decoder_parallel",
-)
-
-
-def condition_parallel_key(args):
-    return tuple(
-        (
-            getattr(args, name, "none" if name.endswith("decoder_parallel") else False)
-            for name in H3_CONDITION_PARALLEL
-        )
-    )
-
-
-def resolve_h3_precision(args, backend):
-    """Resolve the hardware-specific default without loading CUDA-only operators."""
+def resolve_h3_quantization(args, backend):
+    """Resolve one model quantization policy without loading accelerator operators."""
     resolve_h3_options(args, backend)
-    requested = getattr(args, "h3_cuda_precision", "auto")
-    if requested not in ("auto", "none", "fp8-bf16", "fp8-sage"):
-        raise ValueError("Unknown H3 CUDA precision profile")
-    if requested == "auto":
-        legacy = (
-            any(
-                (
-                    getattr(args, name, None)
-                    for name in (
-                        "h3_nvfp4_checkpoint",
-                        "h3_nvfp4_resident",
-                        "h3_nvfp4_compile",
-                        "transformer_path",
-                        "adaln_cache_file",
-                        "h3_turbo8",
-                        "h3_turbo_sla_lora",
-                        "h3_refiner",
-                        "lora_path_list",
-                        "fsdp",
-                        "inf_vram_blocks_num",
-                        "cache_dit",
-                    )
-                )
-            )
-            or getattr(args, "h3_attention", "legacy") != "legacy"
-        )
-        legacy = (
-            legacy
-            or getattr(args, "atten", "none") != "none"
-            or getattr(args, "matmul_quant", "none") != "none"
-            or (getattr(args, "dtype", "bf16") != "bf16")
-            or (getattr(args, "phaa_num", 0) is None)
-        )
-        requested = (
-            "fp8-bf16"
-            if backend == "cuda"
-            and getattr(args, "model", None) == "MiniMax-H3"
-            and (getattr(args, "task_type", None) in ("t2va", "fl2va"))
-            and (not legacy)
-            else "none"
-        )
-    if requested != "none" and (
-        backend != "cuda" or getattr(args, "model", None) != "MiniMax-H3"
-    ):
-        raise ValueError(
-            f"{requested} requires CUDA MiniMax-H3; use auto or none on NPU and other models"
-        )
-    portable = requested == "none"
-    if portable:
-        validate_h3_features(args, backend)
+    requested = getattr(args, "matmul_quant", None)
+    if requested is None:
+        legacy = any(getattr(args, name, None) for name in (
+            "h3_nvfp4_checkpoint", "h3_nvfp4_resident", "h3_nvfp4_compile",
+            "transformer_path", "adaln_cache_file", "h3_turbo8", "h3_turbo_sla_lora",
+            "h3_refiner", "lora_path_list", "fsdp", "inf_vram_blocks_num", "cache_dit",
+        ))
+        requested = ("fp8" if backend == "cuda"
+                     and getattr(args, "model", None) == "MiniMax-H3"
+                     and getattr(args, "task_type", None) in ("t2va", "fl2va")
+                     and getattr(args, "h3_attention", "legacy") == "legacy"
+                     and getattr(args, "atten", "none") in ("none", "sage", "cudnn")
+                     and getattr(args, "dtype", "bf16") == "bf16"
+                     and getattr(args, "phaa_num", 0) is not None and not legacy else "none")
+    if requested not in ("none", "fp8", "int8", "int4", "mxfp4"):
+        raise ValueError("Unknown matmul_quant policy")
+    if requested == "fp8" and (backend != "cuda" or getattr(args, "model", None) != "MiniMax-H3"):
+        raise ValueError("matmul_quant=fp8 requires CUDA MiniMax-H3")
+    if backend == "cuda" and requested not in ("none", "fp8"):
+        raise ValueError("CUDA MiniMax-H3 supports matmul_quant none or fp8")
+    args.matmul_quant = requested
+    validate_h3_execution(args, backend)
     linear_tp = getattr(args, "h3_cuda_linear_tp", 1)
     if type(linear_tp) is not int or linear_tp not in (1, 2):
         raise ValueError("h3_cuda_linear_tp must be 1 or 2")
-    if linear_tp == 2 and (
-        backend != "cuda"
-        or requested not in ("fp8-bf16", "fp8-sage")
-        or getattr(args, "sp", 1) != 8
-        or (getattr(args, "h3_parallel_mode", "sp") != "sp")
-    ):
-        raise ValueError(
-            "h3_cuda_linear_tp=2 requires CUDA H3 FP8 and original SP8 mode"
-        )
-    if (
-        getattr(args, "h3_cuda_local_output", False)
-        and (not portable)
-        and (backend != "cuda")
-    ):
-        raise ValueError(
-            "h3_cuda_local_output requires a CUDA H3 FP8 precision profile"
-        )
-    if (
-        getattr(args, "h3_cuda_local_input", False)
-        and (not portable)
-        and (backend != "cuda")
-    ):
-        raise ValueError("h3_cuda_local_input requires a CUDA H3 FP8 precision profile")
-    if getattr(args, "h3_cuda_conditioning_offload", False) and (
-        not portable
-        and backend != "cuda"
-        or getattr(args, "task_type", None) != "ref2va"
-    ):
-        raise ValueError(
-            "h3_cuda_conditioning_offload requires an explicit CUDA FP8 Ref2VA profile"
-        )
+    if linear_tp == 2 and (backend != "cuda" or requested != "fp8"
+                           or getattr(args, "sp", 1) != 8
+                           or getattr(args, "h3_parallel_mode", "sp") != "sp"):
+        raise ValueError("h3_cuda_linear_tp=2 requires CUDA H3 FP8 and original SP8 mode")
     chunk = getattr(args, "h3_cuda_refiner_ff_chunk_size", 0)
-    if (
-        type(chunk) is not int
-        or chunk < 0
-        or (chunk and (chunk < 128 or chunk > 32768 or chunk % 128))
-    ):
-        raise ValueError(
-            "h3_cuda_refiner_ff_chunk_size must be zero or 128..32768 in multiples of 128"
-        )
-    if chunk and (
-        not portable
-        and backend != "cuda"
-        or getattr(args, "task_type", None) != "ref2va"
-    ):
-        raise ValueError(
-            "h3_cuda_refiner_ff_chunk_size requires an explicit CUDA FP8 Ref2VA profile"
-        )
-    input_refiner = getattr(args, "h3_cuda_input_refiner", "none")
-    if input_refiner not in ("none", "cudnn-sp", "cudnn-sp-fp8", "custom"):
-        raise ValueError("Unknown h3_cuda_input_refiner profile")
-    if (
-        input_refiner != "none"
-        and (not portable)
-        and (
-            backend != "cuda"
-            or getattr(args, "task_type", None) not in ("t2va", "fl2va", "ref2va")
-            or (
-                getattr(args, "h3_parallel_mode", "sp") == "sp"
-                and getattr(args, "sp", 1) != 8
-            )
-        )
-    ):
-        raise ValueError("h3_cuda_input_refiner requires a CUDA FP8 H3 SP8 profile")
-    if (
-        getattr(args, "h3_cuda_precompute_conditioning", False)
-        and (not portable)
-        and (
-            backend != "cuda"
-            or getattr(args, "task_type", None) not in ("t2va", "fl2va", "ref2va")
-            or (
-                getattr(args, "h3_parallel_mode", "sp") == "sp"
-                and getattr(args, "sp", 1) != 8
-            )
-        )
-    ):
-        raise ValueError(
-            "h3_cuda_precompute_conditioning requires a CUDA FP8 H3 SP8 profile"
-        )
-    parallel_key = condition_parallel_key(args)
-    if parallel_key[-1] not in ("none", "long"):
-        raise ValueError("Unknown h3_cuda_audio_decoder_parallel profile")
-    if (any(parallel_key[:3]) or parallel_key[-1] != "none") and (
-        not portable
-        and (
-            backend != "cuda"
-            or getattr(args, "task_type", None) not in ("t2va", "fl2va", "ref2va")
-            or (
-                getattr(args, "h3_parallel_mode", "sp") == "sp"
-                and getattr(args, "sp", 1) != 8
-            )
-        )
-    ):
-        raise ValueError("H3 condition parallelism requires a CUDA FP8 H3 SP8 profile")
-    if getattr(args, "h3_cuda_reference_offload", False) and (
-        not portable
-        and backend != "cuda"
-        or getattr(args, "task_type", None) != "ref2va"
-        or (not getattr(args, "h3_cuda_conditioning_offload", False))
-    ):
-        raise ValueError(
-            "h3_cuda_reference_offload requires CUDA FP8 Ref2VA with h3_cuda_conditioning_offload"
-        )
-    from x_diffusers.adaptor.validation import resolve_h3_cuda_adaln_assets as resolve_assets
-
-    resolve_assets(args, backend, requested)
-    args.h3_cuda_precision = requested
+    if type(chunk) is not int or chunk < 0 or (chunk and (chunk < 128 or chunk > 32768 or chunk % 128)):
+        raise ValueError("h3_cuda_refiner_ff_chunk_size must be zero or 128..32768 in multiples of 128")
+    for name in ("h3_cuda_conditioning_offload", "h3_cuda_refiner_ff_chunk_size", "h3_cuda_reference_offload"):
+        if getattr(args, name, False) and getattr(args, "task_type", None) != "ref2va":
+            raise ValueError(name + " requires H3 Ref2VA")
+    if getattr(args, "h3_cuda_reference_offload", False) and not args.h3_cuda_conditioning_offload:
+        raise ValueError("h3_cuda_reference_offload requires h3_cuda_conditioning_offload")
+    resolve_h3_cuda_adaln_assets(args, backend, requested)
     resolve_vae_backend(args)
-    if requested in ("fp8-bf16", "fp8-sage"):
+    if requested == "fp8":
         if getattr(args, "phaa_num", 0) == 0:
             args.phaa_num = 2
         args.h3_cuda_vae_sp = True
     return requested
 
 
-def validate_h3_precision(args, backend):
-    profile = getattr(args, "h3_cuda_precision", "none")
-    if profile == "none":
+def validate_h3_quantization(args, backend):
+    profile = getattr(args, "matmul_quant", "none")
+    if profile != "fp8":
         return
     new_parallel = getattr(args, "h3_parallel_mode", "sp") in (
         "tp_cp",
@@ -746,21 +545,14 @@ def validate_h3_precision(args, backend):
     )
     if (
         any((getattr(args, name, None) for name in conflicts))
-        or args.atten != "none"
-        or args.matmul_quant != "none"
+        or args.atten not in ("none", "sage", "cudnn")
     ):
         raise ValueError(
-            f"{profile} cannot combine with packed weights, LoRA, caches or other attention/quantization recipes; use --h3_cuda_precision none"
+            f"{profile} cannot combine with packed weights, LoRA, caches or other attention/quantization recipes; use --matmul_quant none"
         )
     from x_diffusers.adaptor.validation import validate_h3_cuda_adaln as validate_options
 
     validate_options(args)
-    if (
-        not new_parallel
-        and args.h3_cuda_precision == "fp8-bf16"
-        and getattr(args, "h3_cuda_phaa_fp8", os.environ.get("XGEN_PHAA_FP8") == "1")
-    ):
-        raise ValueError("fp8-bf16 requires BF16 communication; unset XGEN_PHAA_FP8")
     if type(args.phaa_num) is not int or args.phaa_num < 1:
         raise ValueError(f"{profile} requires PHAA; the recommended value is 2")
     if not getattr(args, "h3_cuda_vae_sp", False):
@@ -769,16 +561,17 @@ def validate_h3_precision(args, backend):
 
 def validate_h3_manager(manager, args, backend):
     """A resident HTTP worker cannot silently change its precision recipe."""
-    profile = resolve_h3_precision(args, backend)
+    profile = resolve_h3_quantization(args, backend)
     validate_h3_vae(args, backend)
     if manager.pipe is not None:
         installed = getattr(manager.pipe, "_h3_vae_decode_backend", None)
         selected = getattr(args, "h3_vae_backend", "legacy")
+        source_key = h3_vae_source_key(args)
         if selected != getattr(manager.pipe, "_h3_vae_backend_name", "legacy"):
             raise ValueError("Restart the service to change H3 VAE decode backend")
-        if (installed is not None) != (selected == "native-stream") or (
-            installed is not None and str(installed.path) != str(args.h3_vae_model_path)
-        ):
+        if (installed is not None) != (selected == "tiles") or (
+            installed is not None and installed.vae is not manager.pipe.vae
+        ) or getattr(manager.pipe, "_h3_vae_source_key", source_key) != source_key:
             raise ValueError(
                 "Restart the service to change H3 VAE decode backend or checkpoint"
             )
@@ -791,23 +584,6 @@ def validate_h3_manager(manager, args, backend):
         manager, "_h3_cuda_linear_tp_key", 1
     ):
         raise ValueError("Restart the service to change H3 linear TP")
-    condition_key = condition_parallel_key(args)
-    if manager.pipe is not None and condition_key != getattr(
-        manager, "_h3_condition_parallel_key", (False, False, False, "none")
-    ):
-        raise ValueError("Restart the service to change H3 condition parallelism")
-    input_refiner = getattr(args, "h3_cuda_input_refiner", "none")
-    precompute = bool(getattr(args, "h3_cuda_precompute_conditioning", False))
-    if manager.pipe is not None and precompute != getattr(
-        manager, "_h3_precompute_conditioning_key", False
-    ):
-        raise ValueError(
-            "Restart the service to change h3_cuda_precompute_conditioning"
-        )
-    if manager.pipe is not None and input_refiner != getattr(
-        manager, "_h3_cuda_input_refiner_key", "none"
-    ):
-        raise ValueError("Restart the service to change h3_cuda_input_refiner")
     refiner_chunk = getattr(args, "h3_cuda_refiner_ff_chunk_size", 0)
     reference_offload = bool(getattr(args, "h3_cuda_reference_offload", False))
     if manager.pipe is not None and reference_offload != getattr(
@@ -818,11 +594,6 @@ def validate_h3_manager(manager, args, backend):
         manager, "_h3_cuda_refiner_ff_chunk_key", 0
     ):
         raise ValueError("Restart the service to change h3_cuda_refiner_ff_chunk_size")
-    local_output = bool(getattr(args, "h3_cuda_local_output", False))
-    if manager.pipe is not None and local_output != getattr(
-        manager, "_h3_cuda_local_output_key", False
-    ):
-        raise ValueError("Restart the service to change h3_cuda_local_output")
     conditioning_offload = bool(getattr(args, "h3_cuda_conditioning_offload", False))
     if manager.pipe is not None and conditioning_offload != getattr(
         manager, "_h3_cuda_conditioning_offload_key", False
@@ -838,17 +609,17 @@ def validate_h3_manager(manager, args, backend):
         raise ValueError(
             "Restart the service to change H3 TP/CP layout or transport dtype"
         )
-    previous = getattr(manager, "_h3_cuda_precision_key", None)
+    previous = getattr(manager, "_h3_matmul_quant_key", None)
     if (
         manager.pipe is not None
         and previous != profile
         and (
-            previous in ("fp8-bf16", "fp8-sage") or profile in ("fp8-bf16", "fp8-sage")
+            previous == "fp8" or profile == "fp8"
         )
     ):
-        raise ValueError("Restart the service to change h3_cuda_precision")
-    if profile != "none":
-        validate_h3_precision(args, backend)
+        raise ValueError("Restart the service to change matmul_quant")
+    if profile == "fp8":
+        validate_h3_quantization(args, backend)
         if manager.pipe is not None and bool(
             getattr(args, "adaln_cache_file", None)
         ) != bool(
@@ -860,53 +631,24 @@ def validate_h3_manager(manager, args, backend):
         ):
             raise ValueError("Restart the manager to change CUDA AdaLN table mode")
     key = h3_startup_key(args)
-    portable_now = h3_features_enabled(args)
-    previous_portable_key = getattr(manager, "_h3_portable_startup_key", None)
-    if (
-        manager.pipe is not None
-        and portable_now
-        and (previous not in ("fp8-bf16", "fp8-sage"))
-    ):
-        if previous_portable_key is None or previous_portable_key != key:
-            raise ValueError(
-                "Restart the service to enable or change portable H3 startup options"
-            )
-    cuda_resident = (
-        profile in ("fp8-bf16", "fp8-sage")
-        or previous in ("fp8-bf16", "fp8-sage")
-        or portable_now
-        or getattr(manager, "_h3_portable_enabled", False)
-    )
-    manager._h3_portable_enabled = portable_now
-    if (
-        cuda_resident
-        and manager.pipe is not None
-        and (getattr(manager, "_h3_cuda_options_key", key) != key)
-    ):
-        raise ValueError(
-            "Restart the manager/service to change H3 CUDA startup options"
-        )
+    previous_key = getattr(manager, "_h3_startup_key", None)
+    if getattr(args, "model", None) == "MiniMax-H3" and manager.pipe is not None and previous_key != key:
+        raise ValueError("Restart the service to change H3 startup options")
     commit_h3_environment(args)
-    if cuda_resident:
-        manager._h3_cuda_options_key = key
-    if getattr(args, "model", None) == "MiniMax-H3":
-        manager._h3_portable_startup_key = key
+    manager._h3_startup_key = key
     manager._h3_cuda_linear_tp_key = pair_tp
-    manager._h3_cuda_precision_key = profile
-    manager._h3_condition_parallel_key = condition_key
+    manager._h3_matmul_quant_key = profile
     manager._h3_parallel_key = parallel_key
-    manager._h3_cuda_local_output_key = local_output
     manager._h3_cuda_conditioning_offload_key = conditioning_offload
     manager._h3_cuda_refiner_ff_chunk_key = refiner_chunk
     manager._h3_cuda_reference_offload_key = reference_offload
-    manager._h3_cuda_input_refiner_key = input_refiner
-    manager._h3_precompute_conditioning_key = precompute
     logger.info("H3 CUDA effective startup options=%s", dict(key))
 
 
 def normalize_h3_mapping(values):
+    reject_retired_h3_options(values)
     result = dict(values)
-    for public, legacy in H3_FEATURE_ALIASES.items():
+    for public, legacy in H3_OPTION_ALIASES.items():
         if public in result:
             if legacy in result and result[legacy] != result[public]:
                 raise ValueError(
@@ -916,78 +658,37 @@ def normalize_h3_mapping(values):
     return result
 
 
-def resolve_h3_feature_defaults(args):
-    if getattr(args, "h3_features", None) not in (None, "none", "full-parallel"):
-        raise ValueError("Unknown portable H3 feature preset")
-    if getattr(args, "h3_features", None) != "full-parallel":
+def reject_retired_h3_options(values):
+    retired = sorted(set(values).intersection(H3_RETIRED_OPTIONS))
+    if retired:
+        hint = "; use matmul_quant for model Linear quantization" if any(
+            name in retired for name in ("h3_cuda_precision", "h3_input_refiner_ffn", "h3_cuda_input_refiner_ffn")
+        ) else ""
+        raise ValueError("H3 component defaults replace removed options: " + ", ".join(retired) + hint)
+
+
+
+
+
+def validate_h3_execution(args, backend):
+    """Validate explicit resource/operator choices; components select equivalent paths."""
+    if getattr(args, "model", None) != "MiniMax-H3":
         return
-    for name in H3_FEATURE_BOOL_FIELDS:
-        key = "h3_cuda_" + name
-        if (
-            name not in ("conditioning_offload", "reference_offload")
-            and getattr(args, key, None) is None
-        ):
-            setattr(args, key, True)
-    for name, value in (
-        ("input_refiner_attention", "legacy"),
-        ("input_refiner_ffn", "bf16"),
-        ("audio_decoder_parallel", "long"),
-        ("dit_residency", "resident"),
-    ):
-        key = "h3_cuda_" + name
-        if getattr(args, key, None) is None:
-            setattr(args, key, value)
-
-
-def h3_features_enabled(args):
-    return (
-        any(
-            (getattr(args, "h3_cuda_" + name, False) for name in H3_FEATURE_BOOL_FIELDS)
-        )
-        or getattr(args, "h3_cuda_audio_decoder_parallel", None) == "long"
-        or bool(getattr(args, "h3_cuda_refiner_ff_chunk_size", 0))
-        or (getattr(args, "h3_cuda_input_refiner", None) not in (None, "none"))
-        or bool(getattr(args, "_h3_residency_explicit", False))
-        or (getattr(args, "h3_parallel_mode", "sp") != "sp")
-        or (getattr(args, "h3_features", None) == "full-parallel")
-    )
-
-
-def validate_h3_features(args, backend):
-    if not h3_features_enabled(args):
-        return
-    if backend not in ("cuda", "npu") or getattr(args, "model", None) != "MiniMax-H3":
-        raise ValueError("Portable H3 scheduling requires CUDA or NPU MiniMax-H3")
-    if getattr(args, "dtype", "bf16") != "bf16":
-        raise ValueError(
-            "Portable H3 scheduling currently requires BF16 module interfaces"
-        )
-    if getattr(args, "task_type", None) not in ("t2va", "fl2va", "ref2va"):
-        raise ValueError("Portable H3 scheduling requires an H3 workflow")
-    if getattr(args, "h3_parallel_mode", "sp") == "sp" and getattr(
-        args, "sp", 1
-    ) not in (2, 4, 8):
-        raise ValueError("Portable H3 component parallelism requires SP2/4/8")
-    if getattr(args, "fsdp", None) or int(getattr(args, "inf_vram_blocks_num", 0) or 0):
-        raise ValueError(
-            "Portable scheduling owns residency; disable FSDP/infinite-vram hooks"
-        )
+    explicit_memory = (getattr(args, "_h3_residency_explicit", False)
+                       or getattr(args, "h3_cuda_conditioning_offload", False)
+                       or getattr(args, "h3_cuda_reference_offload", False))
+    if explicit_memory and (getattr(args, "fsdp", None) or getattr(args, "inf_vram_blocks_num", 0)):
+        raise ValueError("Explicit H3 residency conflicts with FSDP/infinite-vram weight management")
+    if getattr(args, "matmul_quant", "none") == "fp8":
+        if backend != "cuda":
+            raise ValueError("FP8 input refiner operators are CUDA-only")
+        if (getattr(args, "dtype", "bf16") != "bf16" or getattr(args, "sp", 1) not in (2, 4, 8)
+                or getattr(args, "fsdp", None) or getattr(args, "inf_vram_blocks_num", 0)):
+            raise ValueError("Input refiner operators require BF16 SP2/4/8 without FSDP/infinite-vram hooks")
     if getattr(args, "h3_refiner", False) and any(
-        (
-            getattr(args, "h3_cuda_" + name, False)
-            for name in ("conditioning_offload", "reference_offload")
-        )
+        getattr(args, name, False) for name in ("h3_cuda_conditioning_offload", "h3_cuda_reference_offload")
     ):
-        raise ValueError(
-            "The 2K Refiner coordinator owns residency; disable standalone conditioning/reference offload"
-        )
-    if backend == "npu":
-        if getattr(args, "h3_cuda_input_refiner_attention", "legacy") != "legacy":
-            raise ValueError(
-                "cuDNN input refiner attention is CUDA-only; use legacy on NPU"
-            )
-        if getattr(args, "h3_cuda_input_refiner_ffn", "bf16") != "bf16":
-            raise ValueError("FP8 input-refiner GEMM is CUDA-only; use bf16 on NPU")
+        raise ValueError("The 2K Refiner coordinator owns residency; disable standalone conditioning/reference offload")
 
 
 def resolve_image_text_options(args, backend):
@@ -1102,7 +803,7 @@ def validate_h3_resident_args(initial, requested):
         sp=1,
         h3_tp_comm="bf16",
         h3_cp_comm="auto",
-        h3_cuda_precision="auto",
+        matmul_quant=None,
         model=None,
         pretrained_model_name_or_path=None,
         h3_tp_comm_chunk_elements=262144,
@@ -1229,13 +930,9 @@ def resolve_parallel_config(args, backend, world_size):
         raise ValueError(
             "tp_cp does not support Refiner, packed weights, LoRA or external offload/cache recipes"
         )
-    if backend == "cuda" and getattr(args, "h3_cuda_precision", "none") not in (
-        "fp8-bf16",
-        "fp8-sage",
-        "none",
-    ):
+    if backend == "cuda" and getattr(args, "matmul_quant", "none") not in (None, "none", "fp8"):
         raise ValueError(
-            "tp_cp requires an explicit none, fp8-bf16 or fp8-sage precision profile"
+            "tp_cp requires an explicit none or fp8 precision profile"
         )
     if cp_comm == "auto":
         phaa = getattr(args, "h3_cuda_phaa_fp8", None)
@@ -1367,9 +1064,9 @@ def validate_h3_refiner_settings(args):
         raise ValueError(
             "CUDA H3 Refiner requires a packed FL2VA Base checkpoint with staged residency"
         )
-    if cuda and args.atten not in ("none", "sage", "sparge"):
+    if cuda and args.atten not in ("none", "cudnn", "sage", "sparge"):
         raise ValueError(
-            "Experimental CUDA H3 Refiner supports --atten none, sage or sparge"
+            "Experimental CUDA H3 Refiner supports --atten none, cudnn, sage or sparge"
         )
     if not cuda and args.atten != "laser":
         raise ValueError("Experimental NPU H3 Refiner requires Laser attention")
@@ -1570,40 +1267,44 @@ def validate_h3_turbo_sla(args):
         raise ValueError("Turbo-SLA frame count must be 17*n+5 in [124, 362].")
 
 
+def h3_vae_source_key(args):
+    """Identify component loading inputs; Diffusers owns their resolution."""
+    def source(value):
+        if not value:
+            return None
+        path = Path(value).expanduser()
+        return str(path.resolve()) if path.exists() else str(value)
+
+    return (source(getattr(args, "pretrained_model_name_or_path", None)),
+            source(getattr(args, "h3_vae_model_path", None)))
+
+
 def validate_h3_vae(args, backend):
     selected = resolve_vae_backend(args)
     validate_h3_vae_compile(args, backend)
-    if selected != "native-stream":
-        if getattr(args, "h3_vae_model_path", None) or getattr(
-            args, "h3_vae_trust_remote_code", False
-        ):
-            raise ValueError(
-                "Native H3 VAE options require --h3_vae_backend native-stream"
-            )
+    if getattr(args, "h3_vae_model_path", None) and args.model != "MiniMax-H3":
+        raise ValueError("--h3_vae_model_path requires MiniMax-H3")
+    if selected != "tiles":
         return
     if (
-        selected != "native-stream"
+        selected != "tiles"
         or backend not in ("cuda", "npu")
         or args.model != "MiniMax-H3"
     ):
-        raise ValueError("Native-stream VAE decode requires CUDA or Ascend MiniMax-H3")
-    if not getattr(args, "h3_vae_model_path", None) or not getattr(
-        args, "h3_vae_trust_remote_code", False
-    ):
-        raise ValueError(
-            "Native-stream VAE requires --h3_vae_model_path and --h3_vae_trust_remote_code"
-        )
+        raise ValueError("Tiles VAE decode requires CUDA or Ascend MiniMax-H3")
     if getattr(args, "vae_matmul_quant", "none") != "none":
         raise ValueError(
-            "Native-stream uses the native VAE weights; set --vae_matmul_quant none"
+            "Tiles uses the floating-point VAE component; set --vae_matmul_quant none"
         )
+    if getattr(args, "conv3d_w8a8", False):
+        raise ValueError("Tiles H3 VAE does not support Conv3d quantization")
     if getattr(args, "h3_refiner", False):
-        raise ValueError("H3 Refiner is not yet supported by native-stream decode")
+        raise ValueError("H3 Refiner is not yet supported by tiles decode")
     if _distributed().is_initialized() and _distributed().get_world_size() != getattr(
         args, "sp", 1
     ):
         raise ValueError(
-            "Native-stream H3 decode currently requires one request across the complete SP world; DP groups are not supported"
+            "Tiles H3 decode currently requires one request across the complete SP world; DP groups are not supported"
         )
 
 
@@ -1615,9 +1316,9 @@ def validate_h3_vae_compile(args, backend: str) -> None:
         raise ValueError("--h3_vae_torch_compile is CUDA-only; keep it disabled on NPU")
     if getattr(args, "model", None) != "MiniMax-H3":
         raise ValueError("--h3_vae_torch_compile requires MiniMax-H3")
-    if getattr(args, "h3_vae_backend", None) != "native-stream":
+    if getattr(args, "h3_vae_backend", None) != "tiles":
         raise ValueError(
-            "--h3_vae_torch_compile requires --h3_vae_backend native-stream"
+            "--h3_vae_torch_compile requires --h3_vae_backend tiles"
         )
     import torch
 
@@ -1631,9 +1332,9 @@ def resolve_vae_backend(args):
     selected = getattr(args, "h3_vae_backend", None)
     if selected is None:
         selected = (
-            "native-stream"
+            "tiles"
             if getattr(args, "h3_cuda_preset", None) == "sage-fp8-full-parallel"
-            or getattr(args, "h3_cuda_precision", None) in ("fp8-bf16", "fp8-sage")
+            or getattr(args, "matmul_quant", None) == "fp8"
             else "legacy"
         )
     if getattr(args, "model", None) != "MiniMax-H3":
@@ -1641,18 +1342,18 @@ def resolve_vae_backend(args):
             raise ValueError("--h3_vae_backend requires MiniMax-H3")
         args.h3_vae_backend = selected
         return selected
-    if selected not in ("legacy", "lightning", "native-stream"):
-        raise ValueError("H3 VAE backend must be legacy, lightning or native-stream")
+    if selected not in H3_VAE_BACKENDS:
+        raise ValueError("H3 VAE backend must be one of: " + ", ".join(H3_VAE_BACKENDS))
     previous = getattr(args, "_h3_vae_selection", None)
     supplied = getattr(args, "vae_lightning", "none")
     expected = previous[1] if previous is not None else "none"
     if supplied != expected:
         raise ValueError(
-            "For MiniMax-H3 use --h3_vae_backend lightning instead of --vae_lightning"
+            "For MiniMax-H3 use --h3_vae_backend partition instead of --vae_lightning"
         )
-    if selected == "lightning" and getattr(args, "sp", 1) <= 1:
-        raise ValueError("H3 Lightning requires --sp greater than 1")
-    args.vae_lightning = "decoder" if selected == "lightning" else "none"
+    if selected == "partition" and getattr(args, "sp", 1) <= 1:
+        raise ValueError("H3 partition requires --sp greater than 1")
+    args.vae_lightning = "decoder" if selected == "partition" else "none"
     args.h3_vae_backend = selected
     args._h3_vae_selection = (selected, args.vae_lightning)
     return selected
@@ -1730,18 +1431,14 @@ def validate_pipeline_args(args, backend):
     if getattr(args, "h3_condition_overlap", False):
         validate_h3_overlap(args, backend)
     validate_h3_npu_fusions(args, backend)
-    resolve_h3_precision(args, backend)
+    resolve_h3_quantization(args, backend)
     validate_h3_vae(args, backend)
     resolve_parallel_config(
         args,
         backend,
         _distributed().get_world_size() if _distributed().is_initialized() else 1,
     )
-    precision = getattr(args, "h3_cuda_precision", "auto")
-    if precision != "none":
-        precision = resolve_h3_precision(args, backend)
-        if precision != "none":
-            validate_h3_precision(args, backend)
+    validate_h3_quantization(args, backend)
     commit_h3_environment(args)
     if (backend != "cuda" or args.model != "MiniMax-H3") and any(
         (
@@ -1764,8 +1461,8 @@ def validate_pipeline_args(args, backend):
             )
         unsupported = (
             args.model != "MiniMax-H3",
-            args.atten not in ("none", "sage", "sparge"),
-            args.matmul_quant != "none",
+            args.atten not in ("none", "cudnn", "sage", "sparge"),
+            args.matmul_quant not in ("none", "fp8"),
             args.vae_matmul_quant != "none",
             args.vae_lightning != "none",
             args.rope_fused,
@@ -1788,7 +1485,7 @@ def validate_pipeline_args(args, backend):
 
 def bootstrap_cli_options(args):
     if getattr(args, "h3_cuda_preset", None) not in (None, "none") or (
-        args.model == "MiniMax-H3" and args.h3_cuda_precision == "auto"
+        args.model == "MiniMax-H3" and args.matmul_quant is None
     ):
         from x_base.device import device_type
 
@@ -1956,7 +1653,7 @@ def resolve_h3_cuda_adaln_assets(args, backend, profile):
     if mode not in ('auto', 'table', 'owner'):
         raise ValueError('Unknown CUDA AdaLN mode')
     root = getattr(args, 'h3_cuda_adaln_dir', None)
-    if backend != 'cuda' or profile == 'none':
+    if backend != 'cuda' or profile != 'fp8':
         if mode != 'auto' or root:
             raise ValueError('CUDA AdaLN modes require a CUDA H3 FP8 profile')
         return
@@ -1970,7 +1667,7 @@ def resolve_h3_cuda_adaln_assets(args, backend, profile):
             raise ValueError('CUDA AdaLN owner mode cannot combine with table assets')
         return
     active = mode == 'table' or bool(checkpoint or table or root) or (
-        getattr(args, 'h3_cuda_preset', None) == 'sage-fp8-full-parallel' and profile == 'fp8-sage')
+        getattr(args, 'h3_cuda_preset', None) == 'sage-fp8-full-parallel' and profile == 'fp8')
     if not active:
         return
     if getattr(args, 'h3_parallel_mode', 'sp') != 'sp':
@@ -2028,8 +1725,13 @@ def validate_h3_cuda_adaln(args):
 
 
 def h3_reference_image_resize_mode(args):
+    """Resolve the shared Ref2VA Base default without overriding explicit sizing."""
     mode = getattr(args, "h3_reference_image_resize_mode", None)
     if mode is None:
+        if (getattr(args, "task_type", None) == "ref2va"
+                and not getattr(args, "h3_refiner", False)
+                and getattr(args, "h3_reference_image_short_edge", None) is None):
+            return H3_REFERENCE_IMAGE_RESIZE_DEFAULT
         return None
     if mode not in REFERENCE_RESIZE_MODES:
         choices = ", ".join(REFERENCE_RESIZE_MODES)

@@ -101,33 +101,52 @@ class H3ParallelSettings:
 
 @dataclass(frozen=True)
 class H3ExecutionOptions:
+    backend: str = "npu"
+    atten: str = "none"
     h3_parallel_mode: str = "sp"
-    h3_cuda_precision: str = "none"
+    matmul_quant: str = "none"
     phaa_num: int = 0
     sp: int = 1
     h3_cuda_vae_sp: bool = False
     h3_vae_backend: str = "legacy"
     h3_refiner: bool = False
-    h3_cuda_input_refiner: str = "none"
-    h3_cuda_input_refiner_sp: bool = False
-    h3_cuda_input_refiner_attention: str = "legacy"
-    h3_cuda_input_refiner_ffn: str = "bf16"
     h3_cuda_refiner_ff_chunk_size: int = 0
-    h3_cuda_precompute_conditioning: bool = False
-    h3_cuda_local_input: bool | None = None
-    h3_cuda_local_output: bool | None = None
     h3_cuda_conditioning_offload: bool = False
     h3_cuda_reference_offload: bool = False
-    h3_cuda_vision_sp: bool = False
-    h3_cuda_vae_encoder_parallel: bool = False
-    h3_cuda_audio_encoder_parallel: bool = False
-    h3_cuda_audio_decoder_parallel: str = "none"
+    h3_cuda_dit_residency: str = "resident"
+    dtype: str = "bf16"
+    world_size: int = 1
+    fsdp: str | None = None
+    inf_vram_blocks_num: int = 0
     task_type: str = "t2va"
     adaln_cache_file: str | None = None
     transformer_path: str | None = None
     parallel: H3ParallelSettings = H3ParallelSettings()
     dit_fusions: frozenset[str] = frozenset()
-    local_io_default: bool = True
+
+    @property
+    def attention_backends(self):
+        """Main DiT and input refiner policies; CUDA Sage keeps the refiner dense."""
+        return self.atten, "cudnn" if self.backend == "cuda" and self.atten == "sage" else self.atten
+
+    @property
+    def input_refiner_ffn(self):
+        """H3 FP8 includes only refiner FFN; NPU quantization excludes token_refiner."""
+        return "fp8" if self.backend == "cuda" and self.matmul_quant == "fp8" else "bf16"
+
+    @property
+    def component_parallel(self):
+        """Availability of the existing full-context component SP implementation."""
+        if (self.world_size not in (2, 4, 8) or self.dtype != "bf16"
+                or self.fsdp or self.inf_vram_blocks_num):
+            return False
+        if self.h3_parallel_mode == "tp_cp":
+            return self.parallel.tp * self.parallel.cp == self.world_size
+        if self.h3_parallel_mode == "tp_cp_shared":
+            return self.parallel.tp == self.parallel.cp == self.world_size
+        if self.h3_parallel_mode == "tp_sp":
+            return self.parallel.tp == 2 and self.parallel.cp == self.world_size == 8
+        return self.h3_parallel_mode == "sp" and self.sp == self.world_size
 
 
 REFERENCE_RESIZE_MODES = ("diffusers", "max", "match")
@@ -148,13 +167,9 @@ def reference_image_size(width, height, canvas_width, canvas_height, multiple, m
     )
 
 
-def condition_parallel_key(args):
-    return tuple(
-        getattr(args, name, "none" if name.endswith("decoder_parallel") else False)
-        for name in (
-            "h3_cuda_vision_sp",
-            "h3_cuda_vae_encoder_parallel",
-            "h3_cuda_audio_encoder_parallel",
-            "h3_cuda_audio_decoder_parallel",
-        )
-    )
+def component_group(model):
+    """Return the shared component group after the adaptor has created the layout."""
+    manager = getattr(model, "_h3_condition_parallel_manager", getattr(model, "parallel_manager", None))
+    if manager is None or manager.sp_group is None or manager.sp_size not in (2, 4, 8):
+        raise ValueError("H3 components require an initialized SP2/4/8 group")
+    return manager.sp_group

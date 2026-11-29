@@ -91,7 +91,7 @@ def baseline(path):
                     'needs_resolution': ('validation', 'h3_needs_resolution'),
                     'bootstrap_preset_environment': ('validation', 'bootstrap_h3_preset_environment'),
                 },
-                'h3_cuda_precision': {'validate_manager': ('validation', 'validate_h3_manager')},
+                'matmul_quant': {'validate_manager': ('validation', 'validate_h3_manager')},
             }
             if source not in targets:
                 return node
@@ -245,7 +245,9 @@ class ContractTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['test']):
             old = vars(namespace['parse_args']())
         now = vars(args())
-        self.assertIsNone(now.pop('h3_features'))
+        self.assertNotIn('h3_features', now)
+        for removed in config.H3_RETIRED_OPTIONS:
+            old.pop(removed, None)
         self.assertIsNone(now.pop('h3_reference_image_short_edge'))
         self.assertIsNone(now.pop('h3_reference_image_resize_mode'))
         self.assertIsNone(now.pop('h3_vae_torch_compile'))
@@ -561,7 +563,7 @@ class ServiceCompatibilityTests(unittest.TestCase):
         cls=self.new['VideoInferenceManager']
         manager=cls.__new__(cls);manager._h3_refiner_key=('loaded',)
         with self.assertRaisesRegex(ValueError,'Restart'):
-            manager.initialize_pipe(args(h3_refiner=False,h3_cuda_precision='none'))
+            manager.initialize_pipe(args(h3_refiner=False,matmul_quant='none'))
 
 
 if __name__=='__main__':

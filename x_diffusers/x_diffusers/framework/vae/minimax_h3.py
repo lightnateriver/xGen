@@ -161,7 +161,7 @@ def audio_halos(model):
 # vae.h3.parallel
 # ------------------------------------------------------------------------
 
-# Optional reference component parallelism; native H3 inference scheduling stays in charge.
+# VAE-owned reference encoding and long-audio parallelism.
 
 from x_diffusers.framework.h3_config import H3ExecutionOptions
 from contextlib import contextmanager
@@ -267,7 +267,9 @@ def install_video_encoder(vae, group_getter, device, *, stage_weights=True):
         )
         total = len(ys) * len(xs)
         # Native small/unequal tiles stay native. Every rank takes this same branch.
-        if total < world or len(set(hs)) > 1 or len(set(ws)) > 1:
+        if (total < world or len(set(hs)) > 1 or len(set(ws)) > 1
+                or any(y + h > pixels.shape[-2] for y, h in zip(ys, hs))
+                or any(x + w > pixels.shape[-1] for x, w in zip(xs, ws))):
             metrics["fallback_clips"] += 1
             return original_clip(pixels)
         tasks = list(range(rank, total, world))
@@ -394,7 +396,7 @@ def install_audio_parallel(
     def decode(latents, return_dict=True):
         metrics["decode_calls"] += 1
         # Native video durations include alignment frames (e.g. 405, 603 audio latents).
-        # Limit this opt-in to the 10/15-second operating ranges; 5s stays unchanged.
+        # Use parallel decode for the validated 10/15-second ranges; 5s keeps the original path.
         total = latents.shape[-1]
         metrics["last_decode_latents"] = total
         if not (400 <= total <= 420 or 600 <= total <= 620):
@@ -415,44 +417,35 @@ def install_audio_parallel(
     audio._h3_parallel_metrics = metrics
 
 
-def install_condition_parallel(
-    pipe, options: H3ExecutionOptions, device, *, stage_weights=True
+def configure_vaes(
+    vae, audio, options: H3ExecutionOptions, device, group_getter, *, stage_weights=True
 ):
-    def group():
-        manager = getattr(
-            pipe.transformer,
-            "_h3_condition_parallel_manager",
-            getattr(pipe.transformer, "parallel_manager", None),
-        )
-        if (
-            manager is None
-            or manager.sp_group is None
-            or manager.sp_size not in (2, 4, 8)
-        ):
-            raise ValueError(
-                "H3 condition parallelism requires an initialized SP2/4/8 group"
-            )
-        return manager.sp_group
+    """VAE-owned encoder and long-audio scheduling; preserve each codec's boundaries."""
+    if not options.component_parallel:
+        return
+    if not hasattr(vae, "_h3_encoder_parallel_metrics"):
+        if (stage_weights and options.matmul_quant != "fp8"
+                and options.h3_vae_backend != "tiles"):
+            # The encoder root hook makes pipeline.to() skip the complete VAE.
+            # Finish placing native decoder buffers before installing that hook.
+            vae.decoder.to(device)
+            vae.post_quant_conv.to(device)
+        install_video_encoder(vae, group_getter, device, stage_weights=stage_weights)
+    if not hasattr(audio, "_h3_parallel_metrics"):
+        install_audio_parallel(audio, group_getter, device, True, "long", stage_weights=stage_weights)
+    if stage_weights and not getattr(audio, "_h3_decode_staged", False):
+        original = audio.decode
 
-    if getattr(options, "h3_cuda_vision_sp", False):
-        from x_diffusers.framework.h3_encoders import install_vision_sp
+        @wraps(original)
+        def decode(*values, **kwargs):
+            audio.to(torch.device(device))
+            try:
+                return original(*values, **kwargs)
+            finally:
+                offload_audio(audio)
 
-        install_vision_sp(pipe.text_encoder.model.visual, group)
-    if getattr(options, "h3_cuda_vae_encoder_parallel", False):
-        install_video_encoder(pipe.vae, group, device, stage_weights=stage_weights)
-    encoder = bool(getattr(options, "h3_cuda_audio_encoder_parallel", False))
-    decoder = getattr(options, "h3_cuda_audio_decoder_parallel", "none")
-    if encoder or decoder != "none":
-        install_audio_parallel(
-            pipe.audio_vae, group, device, encoder, decoder, stage_weights=stage_weights
-        )
-    logger.info(
-        "Experimental H3 condition parallelism: vision=%s video_encoder=%s audio_encoder=%s audio_decoder=%s",
-        getattr(options, "h3_cuda_vision_sp", False),
-        getattr(options, "h3_cuda_vae_encoder_parallel", False),
-        encoder,
-        decoder,
-    )
+        audio.decode = decode
+        audio._h3_decode_staged = True
 
 
 # ------------------------------------------------------------------------
@@ -472,7 +465,7 @@ def install_condition_parallel(
 def compile_decoder_tile_subgraph(decoder: torch.nn.Module) -> torch.nn.Module:
     """Compile only the native decoder tile module and preserve its module API.
 
-    The native-stream wrapper performs distributed tile ownership and gather
+    The tiles wrapper performs distributed tile ownership and gather
     outside this module.  Keeping those collectives in Python avoids compiling
     the request-level stream choreography.  ``max-autotune-no-cudagraphs`` is
     deliberate: CUDA Graph capture can retain stale all-gather output buffers
@@ -498,7 +491,7 @@ def compile_decoder_tile_subgraph(decoder: torch.nn.Module) -> torch.nn.Module:
     decoder.forward = compiled
     decoder._xgen_torch_compile_enabled = True
     logger.info(
-        "H3 native-stream VAE decoder tile subgraph compiled with Torch Compiler"
+        "H3 tiles VAE decoder tile subgraph compiled with Torch Compiler"
     )
     return decoder
 
@@ -628,6 +621,13 @@ def install_vae_parallel(vae, manager, *, tile_parallel=False):
 def decode_clip_tiles(vae, z):
     if not vae._h3_cuda_vae_tiles or not vae.use_tiling:
         return vae._h3_original_decode_clip(z)
+    return decode_spatial_tiles(vae, z, vae._h3_cuda_vae_parallel.sp_group)
+
+
+def decode_spatial_tiles(vae, z, group):
+    """Distribute the existing Diffusers tile grid without changing blending."""
+    if group is None or dist.get_world_size(group) == 1 or not vae.use_tiling:
+        return vae._decode_clip(z)
 
     ratio = vae.spatial_compression_ratio
     y, heights, y_overlap = vae._split_tiles(
@@ -636,7 +636,6 @@ def decode_clip_tiles(vae, z):
     x, widths, x_overlap = vae._split_tiles(
         z.shape[-1] * ratio, vae.tile_sample_min_width, vae.tile_sample_min_overlap_width,
     )
-    group = vae._h3_cuda_vae_parallel.sp_group
     size, rank = dist.get_world_size(group), dist.get_rank(group)
     num_tiles = len(y) * len(x)
     tiles = []
@@ -676,11 +675,11 @@ def refiner_rgb_frames(chunk):
 
 
 # ------------------------------------------------------------------------
-# vae.omni_decoder
+# vae.stream_decoder
 # ------------------------------------------------------------------------
 
 # SPDX-License-Identifier: Apache-2.0
-# Opt-in native Omni H3 decoder, behind the existing H3 decode block.
+# Stream and parallel execution over the loaded Diffusers H3 VAE component.
 from dataclasses import asdict
 
 
@@ -693,31 +692,144 @@ import numpy as np
 
 
 
-class OmniH3Decoder:
-    def __init__(self, path, device, *, trust_remote_code=False, fp16_linears=False,
+def iter_h3_decode_chunks(vae, z, decode_clip=None):
+    """Yield finalized Diffusers temporal chunks, including its exact tail crop.
+
+    Keep the upstream clip, overlap and blend order; only the final concatenation
+    is replaced by a callback consumer. No complete floating-point video is kept.
+    """
+    decode_clip = decode_clip or vae._decode_clip
+    tokens = vae.tokens_chunk_size
+    drop = vae.config.token_drop
+    ratio = vae.temporal_compression_ratio
+    chunk_frames = tokens * ratio
+    pad = (-(z.shape[2] + drop)) % tokens
+    count = (z.shape[2] + drop + pad) // tokens - int(drop > 0)
+    if count < 1:
+        raise ValueError("H3 VAE latent sequence is too short for temporal decode")
+    original_tokens = z.shape[2]
+    if pad:
+        z = torch.cat([z, z[:, :, -1:].repeat(1, 1, pad, 1, 1)], dim=2)
+    tail = vae.config.clip_length % ratio
+    pad_frames = sum(tail if tail and (original_tokens + k) % tokens == 0 else ratio
+                     for k in range(pad))
+    remaining = count * (chunk_frames - vae.frame_pre_padding)
+    if drop > 0:
+        remaining += vae.frame_overlap
+    remaining -= pad_frames
+    overlap = None
+    for index in range(count):
+        start = index * tokens
+        clip = decode_clip(z[:, :, start:start + tokens + vae.token_overlap])
+        for part in range(int(drop > 0) + 1):
+            chunk = clip[:, :, part * chunk_frames:(part + 1) * chunk_frames]
+            chunk = chunk[:, :, vae.frame_pre_padding:]
+            if part:
+                overlap = chunk
+                continue
+            if overlap is not None:
+                chunk = vae._blend(overlap, chunk, vae.frame_overlap, dim=-3)
+            frames = min(chunk.shape[2], max(0, remaining))
+            if frames:
+                yield chunk[:, :, :frames]
+                remaining -= frames
+    if overlap is not None and remaining > 0:
+        frames = min(overlap.shape[2], remaining)
+        if frames:
+            yield overlap[:, :, :frames]
+            remaining -= frames
+    if remaining > 0:
+        raise RuntimeError("H3 VAE decoder output does not match its temporal geometry")
+
+
+class H3StreamVAE:
+    """Chunk consumer interface over one existing AutoencoderKLMiniMaxH3."""
+    decode_dtype = torch.float16
+    chunk_value_range = (0.0, 1.0)
+
+    def __init__(self, vae, *, pixel_mean, pixel_std, group=None):
+        required = ("_decode_clip", "_blend", "_split_tiles", "_stitch_tiles")
+        if not all(callable(getattr(vae, name, None)) for name in required):
+            raise TypeError("tiles requires a Diffusers H3 VAE component")
+        self.vae, self.group = vae, group
+        self.pixel_mean, self.pixel_std = pixel_mean, pixel_std
+
+    @property
+    def owns_chunk_output(self):
+        return self.group is None or dist.get_rank(self.group) == 0
+
+    def _chunks(self, latent):
+        mean = torch.tensor(self.vae.config.latents_mean, device=latent.device).view(1, -1, 1, 1, 1)
+        std = torch.tensor(self.vae.config.latents_std, device=latent.device).view(1, -1, 1, 1, 1)
+        z = latent * std + mean
+        parameter = next(self.vae.decoder.parameters(), None)
+        if parameter is not None:
+            z = z.to(parameter.dtype)
+        decode_clip = lambda value: decode_spatial_tiles(self.vae, value, self.group)
+        for chunk in iter_h3_decode_chunks(self.vae, z, decode_clip):
+            mean = chunk.new_tensor(self.pixel_mean, dtype=torch.float32).view(1, -1, 1, 1, 1)
+            std = chunk.new_tensor(self.pixel_std, dtype=torch.float32).view(1, -1, 1, 1, 1)
+            yield (chunk.float() * std + mean).clamp(0, 1)
+
+    @torch.no_grad()
+    def decode_with_chunks(self, latent, *, on_chunk):
+        valid = callable(on_chunk)
+        if self.group is not None:
+            supplied = torch.tensor([int(valid)], device=latent.device, dtype=torch.int32)
+            dist.all_reduce(supplied, op=dist.ReduceOp.MIN, group=self.group)
+            valid = bool(supplied.item())
+        if not valid:
+            raise TypeError("on_chunk must be callable")
+        error = None
+        # After a consumer failure, finish every decode collective before
+        # reporting it, so peer ranks cannot get stuck in the next tile gather.
+        for frames in self._chunks(latent):
+            if self.owns_chunk_output and error is None:
+                try:
+                    on_chunk(frames)
+                except BaseException as exc:
+                    error = exc
+        if self.group is not None:
+            failed = torch.tensor([int(error is not None)], device=latent.device, dtype=torch.int32)
+            dist.all_reduce(failed, op=dist.ReduceOp.MAX, group=self.group)
+            if failed.item() and error is None:
+                raise RuntimeError("H3 stream consumer failed on the output rank")
+        if error is not None:
+            raise error
+
+    @torch.no_grad()
+    def decode_latent(self, latent):
+        if getattr(self.vae, "use_slicing", False) and latent.shape[0] > 1:
+            return torch.cat([torch.cat(list(self._chunks(sample)), dim=2)
+                              for sample in latent.split(1)], dim=0)
+        return torch.cat(list(self._chunks(latent)), dim=2)
+
+
+class H3StreamDecoder:
+    def __init__(self, vae, device, *, pixel_mean, pixel_std, fp16_linears=False,
                  torch_compile=False):
         from diffusers.hooks.group_offloading import ModuleGroup
-        from x_diffusers.framework._vendor.omni_h3 import MiniMaxH3VideoVAE
+        from x_diffusers.framework.offload import retain_module
 
         self.device = torch.device(device)
         self.device_module = torch.get_device_module(self.device.type)
-        self.path = path
-        self.vae = MiniMaxH3VideoVAE(path, device=self.device, load_device=torch.device("cpu"),
-                                   trust_remote_code=trust_remote_code)
+        self.vae = vae
+        group = dist.group.WORLD if dist.is_initialized() else None
+        self.stream = H3StreamVAE(vae, pixel_mean=pixel_mean, pixel_std=pixel_std, group=group)
+        for module in (vae.decoder, vae.post_quant_conv):
+            retain_module(module, torch.device("cpu"))
         if fp16_linears:
-            count = prepare_decoder_linears(self.vae.model.decoder)
-            logger.info("H3 native decoder: %d Linear modules stored as FP16 autocast operands", count)
+            count = prepare_decoder_linears(vae.decoder)
+            logger.info("H3 stream decoder: %d Linear modules stored as FP16 autocast operands", count)
         self.torch_compile_enabled = bool(torch_compile)
         if self.torch_compile_enabled:
-            compile_decoder_tile_subgraph(self.vae.model.decoder)
+            compile_decoder_tile_subgraph(vae.decoder)
         # Reuse xGen/Diffusers' CPU-master staging contract. No re-read,
         # requantization or GPU-to-host weight copy between requests.
-        self.group = ModuleGroup(modules=[self.vae.model], offload_device=torch.device("cpu"),
-                                 onload_device=self.device, offload_leader=self.vae.model,
+        self.group = ModuleGroup(modules=[vae.post_quant_conv, vae.decoder], offload_device=torch.device("cpu"),
+                                 onload_device=self.device, offload_leader=vae.post_quant_conv,
                                  stream=self.device_module.Stream(device=self.device), low_cpu_mem_usage=False)
         self.group.offload_()
-        if dist.is_initialized():
-            self.vae.set_parallel_size(dist.get_world_size(), process_group=dist.group.WORLD)
         self.audio = None
         self.sample_rate = None
         self.metrics = {}
@@ -755,15 +867,15 @@ class OmniH3Decoder:
             self.group.onload_()
             self.group.stream.synchronize()
             loaded = time.perf_counter()
-            with torch.autocast(self.device.type, dtype=self.vae.decode_dtype):
+            with torch.autocast(self.device.type, dtype=self.stream.decode_dtype):
                 if values.output_type != "pil":
-                    frames = self.vae.decode_latent(values.latents)
+                    frames = self.stream.decode_latent(values.latents)
                     if frames.dtype == torch.uint8:
                         frames = frames.float().div_(255)
                     values.videos = pipeline.video_processor.postprocess_video(frames, output_type=values.output_type)
                 else:
                     if values.latents.shape[0] != 1:
-                        raise ValueError("Native-stream H3 file output currently supports one video per request")
+                        raise ValueError("Tiles H3 file output currently supports one video per request")
                     audio = self.audio
                     if audio is not None:
                         if isinstance(audio, torch.Tensor):
@@ -776,12 +888,12 @@ class OmniH3Decoder:
                         if audio.shape[0] > 2 and audio.shape[-1] <= 2:
                             audio = audio.T
                         audio = np.ascontiguousarray(audio)
-                    frame_limit = getattr(infer_info, '_h3_native_frame_limit', None)
+                    frame_limit = getattr(infer_info, '_h3_tiles_frame_limit', None)
                     if frame_limit is not None and audio is not None:
                         audio = audio[..., :round(frame_limit / infer_info.fps * self.sample_rate)]
                     height = int(getattr(infer_info, "save_height", 0) or infer_info.height)
                     width = int(getattr(infer_info, "save_width", 0) or infer_info.width)
-                    session = ChunkedVideoMP4Session(value_range=self.vae.chunk_value_range,
+                    session = ChunkedVideoMP4Session(value_range=self.stream.chunk_value_range,
                         fps=infer_info.fps, audio_waveforms=[audio] if audio is not None else None,
                         audio_sample_rate=self.sample_rate, batch_frames=17,
                         video_codec_options={"preset": "fast", "crf": "10", "threads": "0"}, crop=(height, width),
@@ -798,10 +910,10 @@ class OmniH3Decoder:
                     if dist.is_initialized():
                         dist.broadcast(failed, src=0)
                     if failed.item():
-                        raise RuntimeError("Native-stream H3 MP4 encoder startup failed") from error
+                        raise RuntimeError("Tiles H3 MP4 encoder startup failed") from error
                     error = None
                     try:
-                        videos = decode_to_mp4(self.vae, values.latents, session=session)
+                        videos = decode_to_mp4(self.stream, values.latents, session=session)
                         if owner:
                             Path(infer_info.save_path).write_bytes(videos[0])
                     except BaseException as exc:
@@ -810,12 +922,12 @@ class OmniH3Decoder:
                     if dist.is_initialized():
                         dist.all_reduce(failed, op=dist.ReduceOp.MAX)
                     if failed.item():
-                        raise RuntimeError("Native-stream H3 decode or MP4 publication failed") from error
+                        raise RuntimeError("Tiles H3 decode or MP4 publication failed") from error
                     values.videos = [None]
                     infer_info._route_b_saved = True
             succeeded = True
         except BaseException:
-            logger.exception("H3 native-stream decode failed before cleanup")
+            logger.exception("H3 tiles decode failed before cleanup")
             raise
         finally:
             # Always attempt master restoration, even if onload, encoder abort
@@ -847,7 +959,7 @@ class OmniH3Decoder:
                                 offload_seconds=time.perf_counter()-decoded,
                                 success=succeeded and cleanup_error is None,
                                 transfer=asdict(transfer) if transfer else None)
-            logger.info("H3 VAE backend=native-stream metrics=%s", self.metrics)
+            logger.info("H3 VAE backend=tiles metrics=%s", self.metrics)
             if succeeded and cleanup_error is not None:
                 raise cleanup_error
         block.set_block_state(state, values)
@@ -865,7 +977,7 @@ class OmniH3Decoder:
 # the upstream encode / decode paths work correctly but cannot take advantage
 # of VAE parallelism or frame-chunked decoding.  This module patches the VAE
 # with NPU-friendly encode / decode entry points that mirror the Wan VAE
-# adaptation: tiled / chunked decode with optional VAE-lightning support.
+# adaptation: tiled / chunked decode with optional canvas-partition support.
 #
 # The audio VAE (``AutoencoderKLMiniMaxH3Audio``) is a DAC-lineage 1-D
 # convolutional stack that runs efficiently as-is; no adaptation is needed
@@ -1300,7 +1412,7 @@ def _decode_chunks_streaming(vae, z, vae_manager, av_stream, frame_callback=None
             if j == 0:
                 if overlap is not None:
                     chunk = vae._blend(overlap, chunk, vae.frame_overlap, dim=-3)
-                # Spatial gather for lightning mode (collective — all ranks must call)
+                # Spatial gather for partition mode (collective — all ranks must call)
                 if vae_manager is not None:
                     chunk = vae_manager.align_out(chunk)
                     chunk = vae_manager.collect_out(chunk)
@@ -1476,8 +1588,8 @@ def _decode_sp(vae, z, parallel_manager):
     return decoded
 
 
-def _decode_lightning_single(vae, z):
-    """Single-card lightning: VAEManager spatial tiling + streaming."""
+def _decode_partition_single(vae, z):
+    """Single-card partition helper: VAEManager spatial tiling + streaming."""
     vae_manager = VAEManager(
         z.shape,
         factor=vae.spatial_compression_ratio,
@@ -1501,11 +1613,11 @@ def _decode_ascend(self, z: torch.Tensor, return_dict: bool = True):
     """NPU decode dispatch.
 
     ``vae_lightning`` is the single switch.  Three paths:
-    1. Multi-card (lightning + distributed): SP via ``_decode_sp``
-    2. Single-card (lightning, no distributed): ``_decode_lightning_single``
+    1. Multi-card (partition + distributed): SP via ``_decode_sp``
+    2. Single-card partition helper (no distributed): ``_decode_partition_single``
     3. Off: upstream ``_decode``
     """
-    is_lightning_mode = (
+    is_partition_mode = (
             getattr(infer_info, "vae_lightning", "none")
             in ["decoder", "encoder_and_decoder"]
     )
@@ -1518,10 +1630,10 @@ def _decode_ascend(self, z: torch.Tensor, return_dict: bool = True):
         else:
             decoded = _decode_sp_full(self, z, cuda_parallel)
         infer_info._route_b_saved = False
-    elif is_lightning_mode and is_distributed:
+    elif is_partition_mode and is_distributed:
         decoded = _decode_sp(self, z, _get_vae_sp_manager())
-    elif is_lightning_mode:
-        decoded = _decode_lightning_single(self, z)
+    elif is_partition_mode:
+        decoded = _decode_partition_single(self, z)
     else:
         decoded = self._decode(z)
         infer_info._route_b_saved = False
@@ -1714,16 +1826,16 @@ def _decode_step_call_route_b(self, pipeline, state):
     backend = getattr(pipeline, "_h3_vae_decode_backend", None)
     if backend is not None:
         return backend.decode_step(self, pipeline, state)
-    is_lightning = (
+    is_partition = (
             getattr(infer_info, "vae_lightning", "none")
             in ["decoder", "encoder_and_decoder"]
     )
     is_distributed = torch.distributed.is_initialized()
 
-    # Non-lightning: original decode order
+    # Non-partition: original decode order
     # SP "full" mode: no streaming, original decode order
-    # SP "chunks" / "vae_mgr" mode + single-card lightning: Route B (audio first → streaming video)
-    if not is_lightning:
+    # SP "chunks" / "vae_mgr" mode + single-card partition helper: Route B (audio first → streaming video)
+    if not is_partition:
         return _original_decode_step_call(self, pipeline, state)
     if is_distributed and _SP_MODE == "full":
         return _original_decode_step_call(self, pipeline, state)

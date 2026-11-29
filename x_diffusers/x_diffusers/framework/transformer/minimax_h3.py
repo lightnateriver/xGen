@@ -734,7 +734,7 @@ def gather_local_output(model, hidden, temb, span, timestep_indices, video_indic
     hidden = model.norm_out(hidden, temb, local_indices).to(model.proj_out.weight.dtype)
     video = model.proj_out(hidden)
     audio = model.audio_proj_out(hidden.to(model.audio_proj_out.weight.dtype))
-    if getattr(model, '_h3_cuda_precision', 'none') in ('fp8-bf16', 'fp8-sage') and (video.dtype != torch.float32 or audio.dtype != torch.float32):
+    if getattr(model, '_h3_matmul_quant', 'none') == 'fp8' and (video.dtype != torch.float32 or audio.dtype != torch.float32):
         raise ValueError('H3 TP/CP final prediction heads must remain FP32')
     width = video.shape[-1]
     prediction = torch.cat((video, audio), dim=-1)
@@ -1231,9 +1231,56 @@ from x_diffusers.framework.h3_config import H3ExecutionOptions
 
 
 
+def configure_execution_defaults(model, options: H3ExecutionOptions):
+    """Use equivalent projection/cache/SP implementations where the layout supports them."""
+    main_attention, refiner_attention = options.attention_backends
+    actual_refiner_attention = options.atten
+    if options.component_parallel:
+        model._h3_cuda_local_input = model._h3_cuda_local_output = True
+        model._h3_precompute_conditioning = True
+        for block in model.transformer_blocks:
+            block.attn._h3_tp_cp = True
+        refiner = model.token_refiner
+        if not hasattr(refiner, "_h3_sp_metrics"):
+            supported = (all(block.attn.heads % options.world_size == 0 for block in refiner.refiner_blocks)
+                         and all(parameter.dtype == torch.bfloat16 for parameter in refiner.parameters()))
+            if supported:
+                install_input_refiner(model, "custom", sp=True,
+                                      attention=refiner_attention,
+                                      ffn=options.input_refiner_ffn)
+            elif options.input_refiner_ffn != "bf16":
+                raise ValueError("Selected input-refiner operators require divisible heads and BF16 parameters")
+            if supported:
+                actual_refiner_attention = refiner_attention
+        else:
+            actual_refiner_attention = refiner._h3_sp_metrics["attention_backend"]
+    model._h3_attention_backends = (main_attention, actual_refiner_attention)
+    logger.info("H3 attention policy=%s DiT=%s input_refiner=%s", options.atten,
+                main_attention, actual_refiner_attention)
+    if options.h3_cuda_refiner_ff_chunk_size and not hasattr(model, "_h3_refiner_ff_chunking"):
+        install_ff_chunking(model, options.h3_cuda_refiner_ff_chunk_size)
+
+
+def create_attention_backend(backend):
+    """Select a main-DiT kernel independently of Linear precision."""
+    if backend == "sage":
+        from x_base.operator.h3_sage_cuda import H3SageCUDA
+        return H3SageCUDA()
+    if backend == "cudnn":
+        from x_base.operator.h3_dense_cuda import H3DenseCUDA
+        return H3DenseCUDA()
+    from x_base import attention_manager
+
+    def attention(q, k, v, *, attn_mask=None, head_offset=0):
+        return attention_manager.attention(q, k, v, attn_mask=attn_mask)
+
+    return attention
+
+
 def prepare_transformer(pipe, options: H3ExecutionOptions, device):
+    if options.matmul_quant != "fp8":
+        raise ValueError("H3 FP8 preparation requires matmul_quant=fp8")
     from x_base.operator.h3_adaln_owner import H3OwnedAdaLN, check_shared_timestep
-    from x_base.operator.h3_dense_cuda import H3DenseCUDA
     from x_base.operator.h3_fp8 import H3FP8Linear
 
     model = pipe.transformer
@@ -1249,12 +1296,7 @@ def prepare_transformer(pipe, options: H3ExecutionOptions, device):
     if getattr(options, "h3_parallel_mode", "sp") in ("tp_cp", "tp_cp_shared", "tp_sp"):
 
         config = initialize(model, options.parallel)
-    if options.h3_cuda_precision == "fp8-sage":
-        from x_base.operator.h3_sage_cuda import H3SageCUDA
-
-        attention_backend = H3SageCUDA()
-    else:
-        attention_backend = H3DenseCUDA()
+    attention_backend = create_attention_backend(options.attention_backends[0])
     converted = 0
     for index, block in enumerate(model.transformer_blocks):
         attn = block.attn
@@ -1306,47 +1348,22 @@ def prepare_transformer(pipe, options: H3ExecutionOptions, device):
     expected_blocks = model.config.num_layers if config is not None else 50
     if resident != expected_blocks or resident < 1:
         raise ValueError(
-            f"{options.h3_cuda_precision} expects the complete 50-block H3 Base checkpoint"
+            f"{options.matmul_quant} expects the complete 50-block H3 Base checkpoint"
         )
-    input_refiner = getattr(options, "h3_cuda_input_refiner", "none")
-    if input_refiner != "none":
-
-        install_input_refiner(
-            model,
-            input_refiner,
-            sp=getattr(options, "h3_cuda_input_refiner_sp", None),
-            attention=getattr(options, "h3_cuda_input_refiner_attention", None),
-            ffn=getattr(options, "h3_cuda_input_refiner_ffn", None),
-        )
-    if getattr(options, "h3_cuda_precompute_conditioning", False):
-        model._h3_precompute_conditioning = True
+    configure_execution_defaults(model, options)
     if config is not None and config.mode == "tp_sp":
 
         install_pair_parallel(model)
-    for name in ("h3_cuda_local_input", "h3_cuda_local_output"):
-        value = getattr(options, name, None)
-        setattr(model, "_" + name, options.local_io_default if value is None else value)
-    if model._h3_cuda_local_input:
-        for block in model.transformer_blocks:
-            block.attn._h3_tp_cp = True
     model.to(device)
-    if getattr(options, "h3_cuda_refiner_ff_chunk_size", 0):
-
-        install_ff_chunking(model, options.h3_cuda_refiner_ff_chunk_size)
-    model._h3_cuda_precision = options.h3_cuda_precision
-    if options.h3_cuda_precision == "fp8-sage":
+    model._h3_matmul_quant = options.matmul_quant
+    if options.atten == "sage":
         model._h3_sage_cuda = attention_backend
-    else:
+    elif options.atten == "cudnn":
         model._h3_dense_cuda = attention_backend
     model._h3_cuda_resident_blocks = resident
-    if getattr(options, "h3_cuda_local_output", False):
-        model._h3_cuda_local_output = True
-        logger.info(
-            "Experimental H3 SP local output enabled: FP32 prediction gather, original block loop unchanged"
-        )
     logger.info(
-        "H3 CUDA precision=%s FP8_main_projections=%d resident_blocks=%d AdaLN=%s GEMM=torch._scaled_mm",
-        options.h3_cuda_precision,
+        "H3 CUDA matmul_quant=%s FP8_main_projections=%d resident_blocks=%d AdaLN=%s GEMM=torch._scaled_mm",
+        options.matmul_quant,
         converted,
         resident,
         "BF16 table, weights absent" if table_mode else "rank-owner exact_cache=True",

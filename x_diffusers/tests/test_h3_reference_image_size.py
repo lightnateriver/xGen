@@ -24,7 +24,7 @@ class Pipe:
         self.updates.append(kwargs)
 
 
-def test_unset_preserves_checkpoint_and_other_workflows():
+def test_no_fixed_short_edge_preserves_checkpoint_component_config():
     for task in ('t2va', 'fl2va', 'ref2va'):
         for edge in (2048, 1536):
             pipe = Pipe(edge=edge)
@@ -81,14 +81,14 @@ def test_server_startup_override_is_optional():
     function=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='_apply_mmh3_config')
     loop=next(node for node in function.body if isinstance(node,ast.For) and isinstance(node.iter,ast.Tuple)
               and any(isinstance(value,ast.Constant) and value.value=='h3_reference_image_short_edge' for value in node.iter.elts))
-    service=SimpleNamespace(default_config={'h3_vae_backend':'native-stream'})
+    service=SimpleNamespace(default_config={'h3_vae_backend':'tiles'})
     code=compile(ast.Module(body=[loop],type_ignores=[]),'<service-startup>','exec')
     exec(code,{'service':service,'args':SimpleNamespace()})
-    assert service.default_config == {'h3_vae_backend':'native-stream'}
+    assert service.default_config == {'h3_vae_backend':'tiles'}
     exec(code,{'service':service,'args':SimpleNamespace(h3_reference_image_short_edge=768)})
-    assert service.default_config == {'h3_vae_backend':'native-stream','h3_reference_image_short_edge':768}
+    assert service.default_config == {'h3_vae_backend':'tiles','h3_reference_image_short_edge':768}
     exec(code,{'service':service,'args':SimpleNamespace(h3_reference_image_short_edge=2048)})
-    assert service.default_config == {'h3_vae_backend':'native-stream','h3_reference_image_short_edge':2048}
+    assert service.default_config == {'h3_vae_backend':'tiles','h3_reference_image_short_edge':2048}
 
 
 @pytest.mark.parametrize('settings, error', [

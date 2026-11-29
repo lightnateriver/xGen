@@ -18,7 +18,7 @@ spec.loader.exec_module(module)
 
 def settings(**kwargs):
     base = dict(model='MiniMax-H3', task_type='ref2va', h3_parallel_mode='tp_cp', h3_dit_tp=2,
-                sp=4, h3_tp_comm='bf16', h3_cp_comm='auto', h3_cuda_precision='fp8-sage')
+                sp=4, h3_tp_comm='bf16', h3_cp_comm='auto', matmul_quant='fp8')
     return SimpleNamespace(**(base | kwargs))
 
 
@@ -87,7 +87,7 @@ class TestH3ParallelConfig(unittest.TestCase):
     def test_reject_incompatible_routes_before_load(self):
         for change in (dict(sp=8),dict(sp=3),dict(h3_dit_tp=8),dict(ring_degree=2),
                        dict(ulysses_degree=8),dict(h3_refiner=True),dict(model='Wan'),
-                       dict(h3_cuda_precision='auto'),dict(task_type='other')):
+                       dict(matmul_quant='auto'),dict(task_type='other')):
             with self.subTest(change=change),self.assertRaises(ValueError):
                 module.resolve_parallel_config(settings(**change),'cuda',8)
         self.assertEqual(module.resolve_parallel_config(settings(),'npu',8).cp_comm,'bf16')

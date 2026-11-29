@@ -12,7 +12,7 @@ import torch
 from x_diffusers.adaptor.config import add_h3_aliases
 from x_diffusers.adaptor.h3_runtime import condition_overlap_context
 from x_diffusers.adaptor.validation import (
-    h3_overlap_key, resolve_h3_feature_defaults, validate_h3_overlap,
+    h3_overlap_key, validate_h3_overlap,
     validate_h3_overlap_manager,
 )
 import x_diffusers.framework.pipeline.minimax_h3 as overlap
@@ -35,8 +35,8 @@ def test_default_off_and_explicit_rollback():
         with condition_overlap_context(object(), parser.parse_args([])):
             pass
     construct.assert_not_called()
-    settings = args(h3_condition_overlap=False, h3_features='full-parallel')
-    resolve_h3_feature_defaults(settings)
+    settings = args(h3_condition_overlap=False)
+    validate_h3_overlap(settings, "npu")
     assert not settings.h3_condition_overlap
 
 

@@ -195,39 +195,70 @@ def configure_h3_npu_fusions(pipe, args, backend):
 
 
 def configure_h3_vae_backend(pipe, args, device):
-    """Do nothing for the default path; load one CPU master for an Omni worker."""
-    from x_diffusers.adaptor.validation import resolve_vae_backend
+    """Attach stream/parallel execution to the already loaded VAE component."""
+    from x_diffusers.adaptor.validation import resolve_vae_backend, h3_vae_source_key
 
     selected = resolve_vae_backend(args)
     if selected == "legacy":
         return
     pipe._h3_vae_backend_name = selected
-    if selected == "lightning":
+    if selected == "partition":
         return
+    source_key = h3_vae_source_key(args)
+    if getattr(pipe, "_h3_vae_source_key", source_key) != source_key:
+        raise ValueError("Restart the pipeline to change the H3 VAE component source")
+    pipe._h3_vae_source_key = source_key
     installed = getattr(pipe, "_h3_vae_decode_backend", None)
     if installed is not None:
-        if str(installed.path) != str(args.h3_vae_model_path):
+        if installed.vae is not pipe.vae:
             raise ValueError(
-                "Restart the pipeline to change the native H3 VAE checkpoint"
+                "Restart the pipeline to replace the H3 VAE component"
             )
         if bool(getattr(installed, "torch_compile_enabled", False)) != bool(
             getattr(args, "h3_vae_torch_compile", False)
         ):
             raise ValueError("Restart the pipeline to change H3 VAE Torch Compiler")
         return
-    from x_diffusers.framework.vae.minimax_h3 import OmniH3Decoder
+    from x_diffusers.framework.vae.minimax_h3 import H3StreamDecoder
 
-    pipe._h3_vae_decode_backend = OmniH3Decoder(
-        args.h3_vae_model_path,
+    pipe._h3_vae_decode_backend = H3StreamDecoder(
+        pipe.vae,
         device,
-        trust_remote_code=args.h3_vae_trust_remote_code,
+        pixel_mean=pipe.pixel_mean,
+        pixel_std=pipe.pixel_std,
         fp16_linears=True,
         torch_compile=bool(getattr(args, "h3_vae_torch_compile", False)),
     )
     pipe._h3_vae_torch_compile = bool(getattr(args, "h3_vae_torch_compile", False))
     logger.info(
-        "Experimental H3 VAE backend=native-stream; native tile parallelism, asynchronous RGB8 transfer and MP4 encoding"
+        "H3 VAE backend=tiles; reusing pipe.vae with tiled parallel decode and asynchronous MP4 output"
     )
+
+
+def load_h3_components(pipe, args, dtypes, **options):
+    """Load all components once, applying only explicit source overrides."""
+    from x_diffusers.adaptor.validation import h3_vae_source_key
+
+    sources = {"default": args.pretrained_model_name_or_path}
+    subfolders = {}
+    transformer = getattr(args, "transformer_path", None)
+    if transformer:
+        name = "transformer_ref" if args.task_type == "ref2va" else "transformer"
+        sources[name], subfolders[name] = transformer, ""
+    vae = getattr(args, "h3_vae_model_path", None)
+    if vae:
+        sources["vae"], subfolders["vae"] = vae, ""
+    if subfolders:
+        options["subfolder"] = subfolders
+    pipe.load_components(dtype=dtypes, pretrained_model_name_or_path=(
+        sources if len(sources) > 1 else args.pretrained_model_name_or_path
+    ), **options)
+    if getattr(pipe, "vae", None) is None:
+        # ModularPipeline logs component failures and can return without one.
+        # Do not continue with an absent VAE or silently select another source.
+        source = vae or args.pretrained_model_name_or_path
+        raise RuntimeError(f"Diffusers could not load the H3 VAE component from {source}; see component loader errors")
+    pipe._h3_vae_source_key = h3_vae_source_key(args)
 
 
 def configure_h3_turbo8(pipe):
@@ -277,17 +308,17 @@ def configure_h3_turbo_sla(pipe, args):
 
 
 def configure_h3_parallelism(pipe, args):
-    omni_decode = getattr(args, "h3_vae_backend", "legacy") == "native-stream"
+    stream_decode = getattr(args, "h3_vae_backend", "legacy") == "tiles"
     cuda_vae_tiles = os.environ.get("XGEN_H3_CUDA_VAE_TILES") == "1"
-    if getattr(args, "h3_cuda_precision", "none") in ("fp8-bf16", "fp8-sage"):
+    if getattr(args, "matmul_quant", "none") == "fp8":
         cuda_vae_tiles = True
     if (
-        not omni_decode
+        not stream_decode
         and cuda_vae_tiles
         and not getattr(args, "h3_cuda_vae_sp", False)
     ):
         raise ValueError("XGEN_H3_CUDA_VAE_TILES requires --h3_cuda_vae_sp")
-    if not omni_decode and getattr(args, "h3_cuda_vae_sp", False):
+    if not stream_decode and getattr(args, "h3_cuda_vae_sp", False):
         manager = getattr(
             pipe, "_h3_vae_parallel_manager", pipe.transformer.parallel_manager
         )
@@ -416,14 +447,17 @@ def resolve_h3_execution_options(args, pipe=None):
     from dataclasses import fields
     from x_diffusers.framework.h3_config import H3ExecutionOptions
     from x_diffusers.adaptor.validation import resolve_parallel_config
-    from x_diffusers.adaptor.validation import h3_local_io_default as local_io_default
     from x_base.device import device_type
 
     values = {
         field.name: getattr(args, field.name, field.default)
         for field in fields(H3ExecutionOptions)
-        if field.name not in ("parallel", "dit_fusions", "local_io_default")
+        if field.name not in ("parallel", "dit_fusions", "world_size", "backend")
     }
+    values["world_size"] = dist.get_world_size() if dist.is_initialized() else 1
+    values["backend"] = device_type()
+    values["atten"] = values["atten"] or "none"
+    values["h3_cuda_dit_residency"] = values["h3_cuda_dit_residency"] or "resident"
     parallel_fields = (
         "h3_dit_tp",
         "h3_tp_comm",
@@ -446,7 +480,7 @@ def resolve_h3_execution_options(args, pipe=None):
         args, device_type(), dist.get_world_size() if dist.is_initialized() else 1
     )
     fusions = frozenset()
-    if values["h3_cuda_precision"] in ("fp8-bf16", "fp8-sage"):
+    if values["matmul_quant"] == "fp8":
         fusions = frozenset(
             (
                 "XGEN_H3_FUSED_INDEXED_AFFINE",
@@ -460,7 +494,6 @@ def resolve_h3_execution_options(args, pipe=None):
         **values,
         parallel=parallel,
         dit_fusions=fusions,
-        local_io_default=local_io_default(parallel.mode),
     )
     if pipe is not None:
         pipe._xgen_h3_execution_options = options
@@ -669,6 +702,9 @@ def load_minimax_h3_pipe(args):
     dtype = to_dtype(args.dtype)
     # Load audio directly in FP32: upcasting rounded BF16/FP16 weights loses precision.
     component_dtypes = {"default": dtype, "audio_vae": torch.float32}
+    stream_decode = getattr(args, "h3_vae_backend", "legacy") == "tiles"
+    if stream_decode:
+        component_dtypes["vae"] = torch.float32
     task_type = getattr(args, "task_type", "t2va")
     packed_checkpoint = getattr(args, "h3_nvfp4_checkpoint", None)
     packed_resident = getattr(args, "h3_nvfp4_resident", False)
@@ -705,12 +741,9 @@ def load_minimax_h3_pipe(args):
 
         install_reference_setup(pipe)
 
-    # Keep automatic T2VA/FL2VA routing, but do not load the unused Ref2VA DiT
-    # from a combined repository into a resident CUDA/portable H3 pipeline.
+    # The selected workflow determines components, independently of optimization choices.
     component_options = ({"workflow": "fl2va"} if task_type in ("t2va", "fl2va")
-                         and not getattr(args, "h3_refiner", False)
-                         and (getattr(args, "h3_cuda_precision", "none") != "none"
-                              or getattr(args, "h3_features", None) == "full-parallel") else {})
+                         and not getattr(args, "h3_refiner", False) else {})
 
     # Load transformer from a custom checkpoint directory (full or pre-stripped).
     # from_pretrained is effectively strict=False: missing keys (e.g. adaln in
@@ -726,25 +759,7 @@ def load_minimax_h3_pipe(args):
         logger.info("Loading experimental H3 FL2VA NVFP4 transformer")
         transformer = load_packed_h3(MiniMaxH3Transformer3DModel, config, packed_checkpoint)
         pipe.update_components(transformer=transformer)
-        pipe.load_components(dtype=component_dtypes, pretrained_model_name_or_path=args.pretrained_model_name_or_path,
-                             **component_options)
-    elif transformer_path:
-        logger.info(f"Loading transformer from: {transformer_path}")
-        transformer_key = "transformer_ref" if task_type == "ref2va" else "transformer"
-        pipe.load_components(
-            dtype=component_dtypes,
-            **component_options,
-            pretrained_model_name_or_path={
-                transformer_key: transformer_path,
-                "default": args.pretrained_model_name_or_path,
-            },
-            subfolder={
-                transformer_key: "",  # transformer_path is the direct path, no subfolder
-            },
-        )
-    else:
-        pipe.load_components(dtype=component_dtypes, pretrained_model_name_or_path=args.pretrained_model_name_or_path,
-                             **component_options)
+    load_h3_components(pipe, args, component_dtypes, **component_options)
 
     from x_diffusers.framework.vae.minimax_h3 import prepare_audio_vae
     prepare_audio_vae(pipe.audio_vae)
@@ -801,8 +816,8 @@ def load_minimax_h3_pipe(args):
     pipe.transformer.requires_grad_(False)
     pipe.text_encoder.requires_grad_(False)
 
-    # Group offloading: stream blocks between CPU and NPU to avoid OOM
-    # low_cpu_mem_usage=True to skip pin_memory() which causes NPU host memory OOM
+    # H3 Base DiT defaults to resident. Text/VAE hooks and explicitly selected
+    # external weight managers retain their own placement policies.
     backend = device_type()
     onload_device = torch.device(backend, torch.get_device_module(backend).current_device())
     offload = dict(
@@ -815,7 +830,7 @@ def load_minimax_h3_pipe(args):
     # enable_tp() in parallelism_ability will replace nn.Linear with
     # ColumnParallelLinear/RowParallelLinear, and group offloading must
     # be applied AFTER that replacement to wrap the new TP layers.
-    if getattr(args, "h3_cuda_precision", "none") != "none":
+    if getattr(args, "matmul_quant", "none") == "fp8":
         from x_diffusers.framework.transformer.minimax_h3 import prepare_transformer
 
         prepare_transformer(pipe, resolve_h3_execution_options(args, pipe), onload_device)
@@ -829,18 +844,17 @@ def load_minimax_h3_pipe(args):
         if packed_compile:
             from x_diffusers.framework.transformer.minimax_h3 import compile_resident_blocks
             compile_resident_blocks(pipe.transformer)
-    elif args.matmul_quant == 'none' and not getattr(args, 'h3_refiner', False):
-        pipe.transformer.enable_group_offload(offload_type="block_level", num_blocks_per_group=1, **offload)
     if args.text_encoder_tp <= 1:
         apply_group_offloading(pipe.text_encoder, offload_type="leaf_level", **offload)
 
     # VAEs are small enough to stay on device
-    if getattr(args, "h3_cuda_precision", "none") != "none":
+    if getattr(args, "matmul_quant", "none") == "fp8":
         from x_diffusers.framework.pipeline.minimax_h3 import prepare_vaes
 
         prepare_vaes(pipe, resolve_h3_execution_options(args, pipe), onload_device)
     else:
-        pipe.vae.to(onload_device)
+        if not stream_decode:
+            pipe.vae.to(onload_device)
         pipe.audio_vae.to(onload_device)
 
     if backend == "cuda":
@@ -853,10 +867,11 @@ def load_minimax_h3_pipe(args):
     # post_quant_conv stays in FP32 — the latent z from the pipeline is FP32,
     # and autocast handles the dtype mismatch at proj_in (BF16 weight).
     # WeightQuantLinearModule.forward also casts FP32→BF16 as a safety net.
-    pipe.vae.decoder.to(torch.bfloat16)
-    for module in pipe.vae.decoder.modules():
-        if isinstance(module, (torch.nn.LayerNorm, torch.nn.GroupNorm, torch.nn.RMSNorm)):
-            module.to(torch.float32)
+    if not stream_decode:
+        pipe.vae.decoder.to(torch.bfloat16)
+        for module in pipe.vae.decoder.modules():
+            if isinstance(module, (torch.nn.LayerNorm, torch.nn.GroupNorm, torch.nn.RMSNorm)):
+                module.to(torch.float32)
 
     return pipe
 
@@ -952,6 +967,10 @@ def load_pipe(args, *, build_options=None, model=None):
         configure_h3_image_attention(args, backend)
         device = torch.device(backend, torch.get_device_module(backend).current_device())
         return load_minimax_h3_image_pipe(args, device=device, world=world)
+    if (build_options is not None and build_options.lora_after_setup and args.lora_path_list
+            and build_options.fsdp_for_lora is not None):
+        # Component defaults and startup validation must see the final weight owner.
+        args.fsdp = build_options.fsdp_for_lora
     pipe = _load_pipe_components(args)
     return _finish_pipeline(pipe, args, build_options)
 
@@ -977,7 +996,12 @@ def _apply_attention_backend(args):
 
 
 def _apply_matmul_quant(pipe, args):
-    if args.matmul_quant != 'none':
+    if args.matmul_quant == 'fp8':
+        # H3 owns its layer selection and prepares FP8 before generic operator setup.
+        if (device_type() != 'cuda' or args.model != 'MiniMax-H3'
+                or getattr(pipe.transformer, '_h3_matmul_quant', None) != 'fp8'):
+            raise ValueError("matmul_quant=fp8 requires the prepared CUDA H3 transformer")
+    elif args.matmul_quant != 'none':
         dtype = args.matmul_quant
         pipe.transformer = matmul_manager.enable_online_dynamic_quant(pipe.transformer, dtype=dtype)
         # Sync alias: quant replaced pipe.transformer, keep transformer_ref aligned
@@ -1056,9 +1080,8 @@ def parallelism_ability(pipe, args):
 
     # SP for DIT (transformer) — independent of TP
     if is_minimax_h3 and getattr(args, 'h3_parallel_mode', 'sp') in ('tp_cp', 'tp_cp_shared', 'tp_sp'):
-        from x_diffusers.adaptor.validation import h3_features_enabled as enabled_features
         from x_diffusers.framework.transformer.minimax_h3 import attach_pipeline
-        attach_pipeline(pipe, vae_parallel=bool(getattr(args, "h3_cuda_vae_sp", False) or enabled_features(args)))
+        attach_pipeline(pipe, vae_parallel=True)
         if args.sp > 1 and args.phaa_num > 0:
             phaa_on_pipe(pipe, phaa_split_num=args.phaa_num)
     elif args.sp > 1:
@@ -1071,14 +1094,18 @@ def parallelism_ability(pipe, args):
     if is_minimax_h3 and device_type() == "cuda":
         configure_h3_parallelism(pipe, args)
 
-    if is_minimax_h3 and getattr(args, 'h3_cuda_precision', 'none') == 'none':
-        from x_diffusers.adaptor.validation import h3_features_enabled as enabled
-        from x_diffusers.framework.pipeline.minimax_h3 import configure_components
-        if enabled(args):
-            configure_components(
-                pipe, resolve_h3_execution_options(args, pipe),
-                torch.device(device_type(), torch.get_device_module(device_type()).current_device()),
-            )
+    if args.model == "MiniMax-H3":
+        from x_diffusers.framework.h3_config import component_group
+        from x_diffusers.framework.h3_encoders import configure_vision
+        from x_diffusers.framework.vae.minimax_h3 import configure_vaes
+        from x_diffusers.framework.pipeline.minimax_h3 import configure_request_lifecycle
+        options = resolve_h3_execution_options(args, pipe)
+        device = torch.device(device_type(), torch.get_device_module(device_type()).current_device())
+        group_getter = lambda: component_group(pipe.transformer)
+        configure_vision(pipe.text_encoder.model.visual, options, group_getter)
+        configure_vaes(pipe.vae, pipe.audio_vae, options, device, group_getter,
+                       stage_weights=not options.h3_refiner)
+        configure_request_lifecycle(pipe, options, device)
 
     # TP for text_encoder (Qwen3-VL) — independent of SP
     # Creates a separate ParallelManager with its own 2D mesh (dp, tp).
@@ -1118,7 +1145,7 @@ def parallelism_ability(pipe, args):
             # MiniMax-H3: TP 目标是 text_encoder (Qwen3-VL)，只对前 50 层做 TP
             from x_diffusers.framework.h3_encoders import enable_text_tp
             enable_text_tp(pipe, args.text_encoder_tp)
-            if getattr(args, "h3_cuda_precision", "none") != "none":
+            if getattr(args, "matmul_quant", "none") == "fp8":
                 from x_diffusers.framework.transformer.minimax_h3 import prepare_text_tp
 
                 prepare_text_tp(pipe)
@@ -1151,14 +1178,12 @@ def update_pipe(pipe, args):
     check_args_conflict(args)
     operator_ability(pipe, args)
     general_ability(pipe, args)
-    if args.model == 'MiniMax-H3' and getattr(args, 'h3_cuda_precision', 'none') == 'none':
-        from x_diffusers.adaptor.validation import h3_features_enabled as enabled
+    if args.model == 'MiniMax-H3' and getattr(args, 'matmul_quant', 'none') != 'fp8':
         from x_diffusers.framework.pipeline.minimax_h3 import configure_model
-        if enabled(args):
-            configure_model(
-                pipe, resolve_h3_execution_options(args, pipe),
-                torch.device(device_type(), torch.get_device_module(device_type()).current_device()),
-            )
+        configure_model(
+            pipe, resolve_h3_execution_options(args, pipe),
+            torch.device(device_type(), torch.get_device_module(device_type()).current_device()),
+        )
     parallelism_ability(pipe, args)
     if getattr(args, 'h3_vae_backend', 'legacy') != 'legacy':
         configure_h3_vae_backend(pipe, args, pipe._execution_device)
@@ -1375,11 +1400,20 @@ def _pipe_to_device_full(pipe, args):
         if module is not None and _is_fsdp(module):
             _fsdp_modules[name] = module
             setattr(pipe, name, None)
+    stream_decoder = getattr(pipe, "_h3_vae_decode_backend", None)
+    if stream_decoder is not None:
+        _fsdp_modules["vae"] = pipe.vae
+        pipe.vae = None
     try:
         pipe.to(device_type())
     finally:
         for name, module in _fsdp_modules.items():
             setattr(pipe, name, module)
+    if stream_decoder is not None and getattr(pipe.vae, "_h3_encoder_group", None) is None:
+        # Only the encoder is resident. Stream decode owns the decoder's CPU
+        # master and stages these same modules when a request reaches decode.
+        pipe.vae.encoder.to(device_type())
+        pipe.vae.quant_conv.to(device_type())
 
 
 def pipe_to_device(pipe, args):
@@ -1390,7 +1424,7 @@ def pipe_to_device(pipe, args):
     else:
         _pipe_to_device_full(pipe, args)
 
-    if getattr(args, "h3_cuda_precision", "none") != "none":
+    if getattr(args, "matmul_quant", "none") == "fp8":
         from x_diffusers.framework.vae.minimax_h3 import offload_audio
 
         offload_audio(pipe.audio_vae)

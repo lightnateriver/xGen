@@ -5,20 +5,24 @@
 <a id="defaults"></a>
 ## Base 默认方案
 
-NPU 768P 推荐启动器和 Base/Ref2VA 服务 JSON 使用 VC attention、Ascend 融合、INT8 DiT、通用 full-parallel、BF16 AdaLN 表和 native-stream。推荐入口显式设置默认值，低层 CLI 和 2K/Image 入口有各自配置。
+NPU B3 当前推荐使用 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh) 启动 MiniMax-H3 视频推理。脚本与 Base/Ref2VA 服务 JSON 使用 VC attention、Ascend 融合、INT8 DiT、组件默认调度、BF16 AdaLN 表和 tiles。
+
+推荐脚本当前面向八卡 B3 64G/卡的 Ref2VA，配套 [`h3_npu_b3_ref2va.example.json`](../example/diffusers/configs/h3_npu_b3_ref2va.example.json)。脚本内修改模型路径、参考素材和 prompt，默认生成 768P、20 步视频；与 5090 的并排配置见[推荐脚本与硬件方案](H3-VIDEO-QUICKSTART.md#hardware-profiles)。准备要求见[模型资产](H3-MODELS.md)。`run_h3.sh` 保留为通用工作流启动器；旧 `infer_minimax_h3_{t2va,fl2va,ref2va}.sh` 保留为兼容示例，2K/Image 使用各自配置。
 
 | 配置 | 值 |
 |---|---|
 | 进程、DiT SP、文本 TP | 8 / 8 / 8 |
 | Base 步数与表 | 20 次实际计算，对应 21 个调度点 |
-| Linear / attention | INT8 / VC ExpCast |
+| Linear / attention | `matmul_quant=int8` / `atten=vc`（VC ExpCast） |
 | AdaLN | BF16 表；完整权重的主块/输出 AdaLN 投影保留 BF16 |
-| 调度 | full-parallel、DiT 常驻，请求内条件复用 |
-| Token Refiner | SP8、BF16 FFN；Ref2VA chunk2048，T2VA/I2VA chunk0 |
-| 视频 decoder | native-stream，`vae_matmul_quant=none`；Linear FP16 存储，其余原生参数 FP32 |
+| 调度 | 组件默认并行、DiT 常驻，请求内条件复用 |
+| Token Refiner | SP8、attention 经 VC 管理器，整个模块按原 INT8 排除规则保持 BF16；T2VA/I2VA/Ref2VA 均默认不分块（0） |
+| 视频 decoder | tiles，复用 Diffusers `pipe.vae`，`vae_matmul_quant=none`；Linear FP16 存储，其余参数 FP32 |
 | 音频 VAE | FP32，按条件和形状选择编码/长音频解码并行 |
 
-有图/视频时才执行视觉与 VAE 编码；有音轨时才执行音频编码。full-parallel 不自动把 DiT 改为 TP/CP，也不改变输入分辨率。
+有图/视频时才执行视觉与 VAE 编码；有音轨时才执行音频编码。组件默认调度不自动把 DiT 改为 TP/CP，也不改变输入分辨率。
+
+模型量化统一使用 `matmul_quant`，输入 Refiner 不再单独设置 FFN 精度。B3 的 INT8 规则继续排除 Token Refiner、AdaLN、入口和输出等敏感层，VAE 量化仍由 `vae_matmul_quant` 管理。量化范围、attention 映射与旧参数迁移见[统一配置](H3-CONFIGURATION.md#input-refiner)。
 
 <a id="operators"></a>
 ## Ascend 融合算子安装
@@ -69,7 +73,7 @@ VC_ATTENTION_BUILD_DEVICE=0 VC_ATTENTION_BUILD_JOBS=4 \
 推荐入口已有显式 `all`；覆盖时放在额外参数中：
 
 ```bash
-bash example/diffusers/scripts/run_h3.sh npu r2va 5 768p inputs/ref01.png -- \
+bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh \
   --h3-opts none
 ```
 

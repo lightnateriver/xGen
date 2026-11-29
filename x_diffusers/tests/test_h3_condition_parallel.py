@@ -16,20 +16,14 @@ precision = import_module('x_diffusers.adaptor.validation')
 
 
 
-@pytest.mark.parametrize('name', precision.H3_CONDITION_PARALLEL)
-def test_cuda_precision_guards_remain_separate_from_shared_scheduling(name):
-    base = dict(model='MiniMax-H3', task_type='ref2va', sp=8, h3_cuda_precision='fp8-sage',
+@pytest.mark.parametrize('name', ('h3_vision_sp', 'h3_vae_encoder_parallel', 'h3_audio_encoder_parallel', 'h3_audio_decoder_parallel'))
+def test_component_parallel_switches_are_rejected(name):
+    base = dict(model='MiniMax-H3', task_type='ref2va', sp=8, matmul_quant='fp8',
                 h3_parallel_mode='sp', h3_vae_backend='legacy')
     base[name] = 'long' if name.endswith('decoder_parallel') else True
-    assert precision.resolve_h3_precision(SimpleNamespace(**base), 'cuda') == 'fp8-sage'
-    for task in ('t2va', 'fl2va'):
-        assert precision.resolve_h3_precision(SimpleNamespace(**(base | dict(task_type=task))), 'cuda') == 'fp8-sage'
-    for changes, backend in ((dict(task_type='t2v'), 'cuda'), (dict(sp=4), 'cuda'),
-                             ({}, 'npu')):
-        with pytest.raises(ValueError):
-            precision.resolve_h3_precision(SimpleNamespace(**(base | changes)), backend)
-    with pytest.raises(ValueError, match='Restart the service to change H3 condition parallelism'):
-        precision.validate_h3_manager(SimpleNamespace(pipe=object()), SimpleNamespace(**base), 'cuda')
+    for backend in ('cuda', 'npu'):
+        with pytest.raises(ValueError, match='removed options'):
+            precision.resolve_h3_quantization(SimpleNamespace(**base), backend)
 
 
 @pytest.mark.parametrize('total,unit', [(7, 1), (8, 1), (17, 1), (400, 1),
@@ -62,9 +56,10 @@ def test_numeric_policy_restores_after_error():
 
 
 def test_disabled_profile_preserves_npu_defaults():
-    args = SimpleNamespace(model='MiniMax-H3', task_type='ref2va', h3_cuda_precision='auto')
-    assert precision.resolve_h3_precision(args, 'npu') == 'none'
-    assert precision.condition_parallel_key(args) == (False, False, False, 'none')
+    args = SimpleNamespace(model='MiniMax-H3', task_type='ref2va', matmul_quant=None)
+    assert precision.resolve_h3_quantization(args, 'npu') == 'none'
+    assert not hasattr(args,'h3_cuda_input_refiner_ffn')
+    assert not hasattr(args,'h3_cuda_input_refiner_attention')
 
 
 def test_manual_encoder_stage_remains_visible_to_native_pipeline_offload_detection():

@@ -4,44 +4,62 @@
 
 参数定义在 `adaptor/config.py`，默认值、组合与资产匹配在 `adaptor/validation.py`，加载装配在 `adaptor/load_pipe.py`。本页集中解释配置规则，不重复各入口的完整启动命令。完整参数以对应入口的 `--help` 和源码定义为准。
 
+RTX 5090 32G 与 NPU B3 64G 的成对 Ref2VA 脚本、服务 JSON 和参数对照集中在[硬件配置方案](H3-VIDEO-QUICKSTART.md#hardware-profiles)。硬件方案使用同一套模型组件与参数检查，不增加新的加载入口。
+
 <a id="priority"></a>
 ## 配置优先级和生命周期
 
 - 预设补齐未指定的选项，显式正/负参数优先；JSON 布尔值使用 `true/false`，不要使用字符串。
 - 服务的显式 CLI 参数覆盖同名启动 JSON。配置文件路径由部署方填写，shell 的资产变量不会自动替换 JSON。
-- 精度、并行、组件后端、固定模型和 LoRA 是启动配置，更改后重启。逐请求字段只处理 prompt、素材、支持的时长/尺寸和采样请求，不允许覆盖启动布局或权重路径。
+- `matmul_quant`、`atten`、并行、组件后端、固定模型和 LoRA 是启动配置，更改后重启。逐请求字段只处理 prompt、素材、支持的时长/尺寸和采样请求，不允许覆盖启动量化、attention、布局或权重路径。
 - 不兼容组合在模型加载前或运行前明确拒绝；请求错误不自动重试、裁图、降分辨率或切换精度。
 
 <a id="switches"></a>
-## 通用组件开关
+## 组件默认实现与保留配置
 
-`--h3_features full-parallel` 是组件调度集合；CUDA 的 `sage-fp8-full-parallel` 预设还选择其硬件算子和精度。通用参数和兼容的 `h3_cuda_*` 拼写解析到同一能力，冲突别名会报错。
+本地投影、请求内条件复用、输入 Token Refiner SP、视觉 SP、视频 VAE 编码并行和音频编解码并行由各组件自动管理，不再提供聚合预设或对应单项开关。CLI、JSON 和程序调用会拒绝已删除的选项，避免静默忽略旧配置。
 
-| 能力 | 通用/兼容参数 | 说明 |
+默认组件 SP 使用已建立的 SP2/4/8 或实验布局中的共享组件组，要求 BF16 模型接口。单卡、DP 布局、其他数据类型、FSDP/infinite-vram 管理时保留原组件路径。视觉和 Token Refiner 还检查头数可整除；VAE 保留原 tile 网格、拼接和卷积 halo，仅对支持的输入形状分派任务。缓存只存在于单次请求，结束或异常后释放。
+
+| 归属 | 默认行为 | 保留的用户配置 |
 |---|---|---|
-| 本地输入与输出投影 | `--h3_local_input` / `--h3_cuda_local_input`；对应 `local_output` | 保留完整上下文；输出头精度不因收集顺序改变 |
-| 请求内条件复用 | `--h3_precompute_conditioning` / `--h3_cuda_precompute_conditioning` | 同一请求多步复用，结束或异常后释放 |
-| 视觉 SP | `--h3_vision_sp` / `--h3_cuda_vision_sp` | 保留每图边界和 DeepStack |
-| VAE 编码并行 | `--h3_vae_encoder_parallel` / `--h3_cuda_vae_encoder_parallel` | 按原 tile 规则分派，支持形状外使用原编码 |
-| 音频编码并行 | `--h3_audio_encoder_parallel` / `--h3_cuda_audio_encoder_parallel` | 遵守卷积 halo 和因果边界 |
-| 长音频解码 | `--h3_audio_decoder_parallel` / `--h3_cuda_audio_decoder_parallel` | `none/long`，仅在支持的长形状生效 |
-| DiT 驻留 | `--h3_cuda_dit_residency resident/conditioning/reference` | 后两项在相应阶段暂存 CPU，增加搬运 |
-| FFN 分块 | `--h3_cuda_refiner_ff_chunk_size` | 0 关闭；非零为 128–32768 间的 128 倍数 |
+| Transformer | 本地输入/输出投影、条件复用、输入 Token Refiner SP | attention 算子、模型量化方案和 FFN 分块 |
+| 视觉编码器 | 按图像边界执行完整上下文 SP | 输入素材和尺寸 |
+| 视频 VAE | 编码时按原 tile 分派 | `h3_vae_backend`、组件来源、量化与 Torch Compiler |
+| 音频 VAE | 编码卷积并行、受支持的长音频解码并行 | 保持原 FP32 精度和非支持形状的原实现 |
+| 运行时 | 按组件需求建立并行组 | DiT 布局、文本 TP、通信精度、内存策略 |
 
-通用 full-parallel 不自动改变 DiT TP/CP、输出尺寸、主干量化、attention 或 VAE decoder。NPU 和 CUDA 的推荐入口各自选择这些设置，不能由一个功能列表推断所有精度。
+`--h3_dit_residency resident/conditioning/reference` 独立管理显存策略，普通 H3 Base 默认 `resident`；省略参数与显式指定 `resident` 的执行策略相同。加载器不再隐式安装 DiT 分块 offload，`inherit` 已删除。
+
+`conditioning` 在文本/视觉编码期间暂存 DiT 到 CPU，结束后恢复；`reference` 延迟到第一次 DiT 计算前恢复，二者仅支持 Ref2VA。Refiner 协调器继续负责两阶段驻留，拒绝叠加 `conditioning/reference`。显式选择 FSDP/infinite-vram 时由其管理权重，默认策略不覆盖它们，并拒绝额外指定 H3 驻留策略。
+
+组件默认实现不选择主干量化、稀疏 attention、视频解码模式或输出尺寸。CUDA 的 `sage-fp8-full-parallel` 名称保留为硬件精度/算子预设，组件默认行为不依赖它。
 
 <a id="input-refiner"></a>
 ## 输入 Token Refiner
 
-输入 Token Refiner 处理条件序列，与 2K 超分 Refiner 是不同模块。其 SP、attention 和 FFN 分别控制：
+输入 Token Refiner 处理条件序列，与 2K 超分 Refiner 是不同模块。SP 由组件按布局自动选择；attention 和线性层量化分别使用统一参数：
 
 | 轴 | 参数 |
 |---|---|
-| 序列并行 | `--h3_input_refiner_sp` / `--h3_cuda_input_refiner_sp` |
-| Attention | `--h3_input_refiner_attention` / `--h3_cuda_input_refiner_attention` |
-| FFN 精度 | `--h3_input_refiner_ffn bf16/fp8` / 兼容 CUDA 拼写 |
+| Attention | `--atten none/cudnn/sage/...`，由 framework 映射到组件 |
+| 线性层量化 | `--matmul_quant none/fp8/int8/int4/mxfp4`，按设备和模型检查支持范围 |
 
-CUDA 可选 cuDNN attention 和 FP8 FFN；NPU 使用其兼容 attention 与 BF16 FFN。旧 `--h3_cuda_input_refiner none/cudnn-sp/cudnn-sp-fp8` 是组合简写，显式轴设置优先。FFN chunk 只分块逐 token 前馈计算，不缩短 attention 上下文。
+CUDA `atten=sage` 在主 DiT 使用 Sage，在支持组件 SP 的输入 Refiner 使用 BF16 cuDNN；`atten=cudnn` 两者均使用 cuDNN；`atten=none` 两者使用基础 SDPA。NPU `atten=vc` 两者经 VC 管理器执行，并保留其形状检查和回退。单卡或不支持组件 SP 时，输入 Refiner 保留原组件路径并跟随全局管理器；启动日志记录实际映射。
+
+`h3_input_refiner_attention` / `h3_cuda_input_refiner_attention`、`h3_input_refiner_ffn` / `h3_cuda_input_refiner_ffn` 以及 `h3_cuda_precision` 均已删除，旧 CLI/JSON 会明确报错。attention 改用 `atten`，线性层量化改用 `matmul_quant`；两者各自选择策略，省略时由模型或硬件预设补齐，显式 `none` 始终优先。迁移时按下表保留模型的层级量化范围，FFN 不再单独指定精度。
+
+| H3 方案 | 主 DiT | 输入 Token Refiner |
+|---|---|---|
+| CUDA `matmul_quant=fp8` | 原有 QKV、输出投影和 FFN 使用 FP8，原有文本 TP8 FP8 路径保留 | 只量化 FFN；attention 投影、归一化等保留 BF16 |
+| NPU `matmul_quant=int8` | 按原 H3 层规则量化，保留 AdaLN、入口、输出等排除项 | 整个模块保留 BF16 |
+| `matmul_quant=none` | 保留原线性层精度 | 保留原 FFN 精度 |
+
+x_base 提供量化算子，framework 确定 H3 的层范围和并行适配，adaptor 依据统一参数装配。CUDA FP8 在模型准备阶段执行，通用 NPU 量化步骤不会再次量化这些模块。VAE 使用独立的 `vae_matmul_quant`，通信精度仍由 PHAA/TP/CP 参数管理。
+
+`--h3_refiner_ff_chunk_size` 默认为 0（不分块），NPU 推荐脚本和服务配置均使用此默认值，不再按 Ref2VA 任务固定设置 2048。非零值为 128–32768 间的 128 倍数，只分块逐 token 前馈计算，不缩短 attention 上下文。
+
+RTX 5090 Ref2VA 遇到条件 FFN 显存压力时，可显式设置分块大小，见 [CUDA 按需分块](H3-CUDA.md#input-refiner-memory)。FP8 FFN 的激活缩放按每次调用计算，分块可能改变缩放范围，需要按实际输入对照数值、耗时和峰值显存；不以分块大小推断质量或性能收益。
 
 <a id="parallel"></a>
 ## DiT 并行布局
@@ -62,7 +80,7 @@ CUDA 可选 cuDNN attention 和 FP8 FFN；NPU 使用其兼容 attention 与 BF16
 
 `--h3_cuda_phaa_fp8` 控制 FP8 传输；`--h3_cuda_phaa_direct_pack` 控制直接打包。直接打包移除中间连续副本，不移除原 Q/K/V、权重或发送/接收缓冲，也不等于零拷贝。
 
-默认 CUDA 全并行预设为同步 FP8 peer 包选择 Align16。设置 `XGEN_PHAA_FP8_ALIGN16=0` 并重启可单独关闭；所有 rank 必须一致。NPU、BF16 传输和独立异步 FP8 实现不使用此布局。`fp8-bf16` 参考配方保持 BF16 通信，不应额外开启 PHAA FP8。
+默认 CUDA 全并行预设为同步 FP8 peer 包选择 Align16。设置 `XGEN_PHAA_FP8_ALIGN16=0` 并重启可单独关闭；所有 rank 必须一致。NPU、BF16 传输和独立异步 FP8 实现不使用此布局。需要 BF16 通信时显式关闭 PHAA FP8 和直接打包，或选择不启用它们的配置；线性层量化不隐式决定通信精度。
 
 <a id="adaln"></a>
 ## AdaLN 表和 owner
@@ -82,18 +100,28 @@ CUDA 可选 cuDNN attention 和 FP8 FFN；NPU 使用其兼容 attention 与 BF16
 <a id="vae"></a>
 ## 视频和音频 VAE
 
-`--h3_vae_backend legacy/lightning/native-stream` 选择视频后端。CUDA 推荐 FP8 和 NPU Base 推荐入口默认 native-stream；其他低层入口按自身配置，显式设置优先。
+`--h3_vae_backend legacy/partition/tiles` 选择视频后端。CUDA 推荐 FP8 和 NPU Base 推荐入口默认 tiles；其他低层入口按自身配置，显式设置优先。
 
-Native-stream 要求 `--h3_vae_model_path` 指向可信的原生 `video_vae`，并显式设置 `--h3_vae_trust_remote_code`、`--vae_matmul_quant none`。shell 对应 `H3_VAE_MODEL_PATH`、`H3_VAE_TRUST_REMOTE_CODE` 和可选 `H3_VAE_BACKEND`。
+| 选项 | 解码策略 |
+|---|---|
+| `legacy` | 保留既有解码路径和框架适配 |
+| `partition` | VAEManager 按卡数划分 latent 画布，各卡解码子画布，再按补边、裁剪和混合规则拼接；要求 `sp > 1` |
+| `tiles` | 保留 Diffusers VAE 的既定 tile 网格和混合规则，将 tile 任务分给各卡，分块输出并通过有界缓冲编码 MP4 |
 
-原生 decoder 管理 tile、时序边界、RGB8 与异步输出，不叠加第二套旧 VAE SP 调度。切换 legacy/lightning 时同步移除原生路径/授权并按对应量化参数重启。`--h3_cuda_vae_sp` 只用于其支持的 CUDA 旧解码路径，不是 NPU native-stream 的开关。
+启动参数、JSON 和脚本环境变量统一使用这三个值，不再接受旧模式名称。`partition` 与 `tiles` 都有并行和流式输出能力，区别在计算切分策略。
+
+所有视频后端共用 Diffusers 的 VAE 组件加载：`--pretrained_model_name_or_path` 提供主模型，索引声明组件类和来源；官方 H3 使用 `vae/` 下的 `AutoencoderKLMiniMaxH3`。Tiles 复用 `pipe.vae`，在现有时序分块、空间 tile 和 blend 接口上适配流式输出，不再搜索原生模型目录或另外加载 decoder。资产准备见 [VAE 组件](H3-MODELS.md#vae-component)。
+
+`--h3_vae_model_path` 仅用于显式替换 Diffusers VAE 组件，由 `load_components` 覆盖 `vae` 来源，其他组件仍使用主模型；目录或组件仓库根中应包含兼容的配置和权重。无需单独授权开关。Tiles 的 `--vae_matmul_quant` 必须为 `none`（参数默认值）。shell 对应可选 `H3_VAE_MODEL_PATH` 和 `H3_VAE_BACKEND`。
+
+Tiles 保留 Diffusers 的 tile、时序重叠、padding 裁剪和像素归一化规则；多卡分派现有空间 tile，空闲 rank 参与同一轮收集。只有输出 rank 将最终帧转换为 RGB8，异步传输并编码。切换后端或组件来源需要重启常驻服务。`--h3_cuda_vae_sp` 只用于其支持的 CUDA 旧解码路径，不控制 tiles 的 tile 并行。
 
 音频 VAE 始终按 FP32 加载和计算，并关闭外层 autocast。视频分块、DiT 量化和参考素材规模不会自动降低音频精度。
 
 <a id="compiler"></a>
 ## 可选 VAE Torch Compiler
 
-`--h3_vae_torch_compile` 默认关闭，仅支持 CUDA native-stream 的 decoder tile 子图。DiT、Sage、PHAA、文本 TP 和请求收集流程不编译。NPU、legacy/lightning 会拒绝此选项。
+`--h3_vae_torch_compile` 默认关闭，仅支持 CUDA tiles 的 decoder tile 子图。DiT、Sage、PHAA、文本 TP 和请求收集流程不编译。NPU、legacy/partition 会拒绝此选项。
 
 初次编译和新 shape 的编译成本应与常驻执行分开。服务启动 JSON 或 CLI 可设置，变更后重启；默认关闭时保持原执行路径。
 
@@ -108,7 +136,7 @@ Native-stream 要求 `--h3_vae_model_path` 指向可信的原生 `video_vae`，�
 | `max` | 只在短边超过 2048 时缩小 |
 | `match` | 只在面积超过输出画布时缩小 |
 
-Ref2VA Base HTTP 未设置两项时使用 `max`；离线两项都未设置时保留 checkpoint 规则。固定短边是 32–2048 的整数、32 的倍数，改变参考细节，不是等价数值优化。
+Ref2VA Base 离线 CLI 和 HTTP 在两项都未设置时统一默认 `max`：仅在参考图短边超过 2048 时缩小，小图不主动放大，尺寸仍对齐到 32 倍数。显式选择 `diffusers`、`match` 或固定短边时按指定配置执行；其他任务和 Refiner 不应用该默认值。固定短边是 32–2048 的整数、32 的倍数，改变参考细节，不是等价数值优化。
 
 这些是启动选项，不是生成请求字段。T2VA/I2VA 和 Base+2K Refiner 不接受当前显式参考图尺寸覆盖。
 

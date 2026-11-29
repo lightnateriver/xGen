@@ -15,7 +15,7 @@ export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 export N_NPUS=8
 
 export TASK_NAME="minimax_h3_ref2va"
-export H3_VAE_BACKEND="lightning"
+export H3_VAE_BACKEND="partition"
 export INF_VRAM_BLOCKS_NUM=1
 
 torchrun --nproc_per_node=$N_NPUS --master_addr $MASTER_ADDR --master_port $MASTER_PORT ../infer.py \

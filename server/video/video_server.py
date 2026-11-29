@@ -253,11 +253,10 @@ DEFAULT_MINIMAX_H3_CONFIG = {
     "dtype": "bf16",
     "sp": 8,
     "fsdp": None,
-    "h3_vae_backend": "native-stream",
+    "h3_vae_backend": "tiles",
     "h3_vae_torch_compile": False,
     "h3_vae_model_path": None,
-    "h3_vae_trust_remote_code": False,
-    "h3_features": "full-parallel",
+    "h3_cuda_dit_residency": "resident",
     "h3_cuda_refiner_ff_chunk_size": 0,
     "vae_lightning": "none",  # Internal placeholder; H3 selection is resolved by the worker.
     "turbo_mode": "default",
@@ -299,10 +298,10 @@ DEFAULT_MINIMAX_H3_CONFIG = {
 # CUDA Base defaults are independent of the existing NPU defaults above.
 if device_type() == "cuda":
     DEFAULT_MINIMAX_H3_CONFIG.update({
-        "h3_cuda_precision": "auto", "phaa_num": 2, "h3_cuda_vae_sp": True,
-        "atten": "none", "matmul_quant": "none", "vae_matmul_quant": "none",
+        "phaa_num": 2, "h3_cuda_vae_sp": True,
+        "atten": None, "matmul_quant": None, "vae_matmul_quant": "none",
         "h3_vae_backend": None, "h3_vae_torch_compile": False, "vae_lightning": "none", "rope_fused": False,
-        "h3_features": None, "h3_cuda_refiner_ff_chunk_size": None,
+        "h3_cuda_dit_residency": None, "h3_cuda_refiner_ff_chunk_size": None,
         "num_inference_steps": 50,
         "transformer_path": None, "adaln_cache_file": None,
     })
@@ -446,7 +445,7 @@ class VideoInferenceManager:
             validate_manager(self, args, device_type())
         from x_diffusers.adaptor.validation import h3_needs_resolution as needs_resolution
         if (needs_resolution(args)
-                or getattr(self, "_h3_cuda_precision_key", None) in ("fp8-bf16", "fp8-sage")):
+                or getattr(self, "_h3_matmul_quant_key", None) == "fp8"):
             from x_diffusers.adaptor.validation import validate_h3_manager as validate_manager
 
             validate_manager(self, args, device_type())
@@ -715,17 +714,17 @@ class VideoInferenceManager:
             output_keys += ["audio", "sampling_rate"]
 
         try:
-            if getattr(args, 'h3_vae_backend', None) == 'native-stream':
-                infer_info._h3_native_frame_limit = args.frames if args.frames == 360 else None
+            if getattr(args, 'h3_vae_backend', None) == 'tiles':
+                infer_info._h3_tiles_frame_limit = args.frames if args.frames == 360 else None
             from x_diffusers.adaptor.h3_runtime import run_video_request
 
             result = run_video_request(self.pipe, args, infer_params, output=output_keys)
         finally:
             self._mmh3_cleanup(transformer, denoiser_patched, orig_denoiser_call)
-            infer_info._h3_native_frame_limit = None
+            infer_info._h3_tiles_frame_limit = None
 
-        if getattr(args, 'h3_vae_backend', None) == 'native-stream' and getattr(infer_info, '_route_b_saved', False):
-            result['_h3_native_saved_path'] = str(Path(infer_info.save_path).resolve())
+        if getattr(args, 'h3_vae_backend', None) == 'tiles' and getattr(infer_info, '_route_b_saved', False):
+            result['_h3_tiles_saved_path'] = str(Path(infer_info.save_path).resolve())
 
         # --- SeedVR2 super-resolution post-processing ---
         if need_sr and self.sr_pipe is not None:
@@ -2710,10 +2709,10 @@ class VideoGenerationService:
             # MiniMax-H3 specific params from request
             if data.get('task_type'):
                 config['task_type'] = data['task_type']
-            if (config.get('task_type') == 'ref2va' and not config.get('h3_refiner')
-                    and config.get('h3_reference_image_resize_mode') is None
-                    and config.get('h3_reference_image_short_edge') is None):
-                config['h3_reference_image_resize_mode'] = 'max'
+            from types import SimpleNamespace
+            from x_diffusers.adaptor.validation import h3_reference_image_resize_mode
+
+            config['h3_reference_image_resize_mode'] = h3_reference_image_resize_mode(SimpleNamespace(**config))
             if self.maas:
                 config.update(keyframe_image='', keyframe_last_image='')
                 config.pop('reference_paths', None)
@@ -2923,7 +2922,7 @@ class VideoGenerationService:
                "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0"]
         if audio_path:
             cmd += ["-i", audio_path]
-        preset = "veryfast" if getattr(args, "h3_cuda_precision", "none") in ("fp8-bf16", "fp8-sage") else "fast"
+        preset = "veryfast" if getattr(args, "matmul_quant", "none") == "fp8" else "fast"
         cmd += ["-c:v", "libx264", "-preset", preset, "-crf", "10", "-pix_fmt", "yuv420p"]
         if audio_path:
             cmd += ["-c:a", "aac", "-shortest"]
@@ -2966,14 +2965,14 @@ class VideoGenerationService:
 
     def _save_minimax_h3_output(self, output, save_path: str, args):
         """Save MiniMax-H3 video + audio into a single MP4 with embedded audio."""
-        native_path = output.get('_h3_native_saved_path')
-        if native_path:
-            if (getattr(args, 'h3_vae_backend', None) != 'native-stream'
-                    or native_path != str(Path(infer_info.save_path).resolve())):
-                raise ValueError('Native-stream output does not match this request')
-            source = Path(native_path)
+        tiles_path = output.get('_h3_tiles_saved_path')
+        if tiles_path:
+            if (getattr(args, 'h3_vae_backend', None) != 'tiles'
+                    or tiles_path != str(Path(infer_info.save_path).resolve())):
+                raise ValueError('Tiles output does not match this request')
+            source = Path(tiles_path)
             if not source.is_file() or source.stat().st_size == 0:
-                raise ValueError('Native-stream output is missing or empty')
+                raise ValueError('Tiles output is missing or empty')
             if source.resolve() != Path(save_path).resolve():
                 os.replace(source, save_path)
             infer_info._route_b_saved = False
@@ -3146,7 +3145,7 @@ class VideoGenerationService:
                 infer_info.save_path = save_path
             
                 os.makedirs(os.path.dirname(save_path), exist_ok=True)
-                if maas_task is not None and getattr(args, 'h3_vae_backend', None) == 'native-stream':
+                if maas_task is not None and getattr(args, 'h3_vae_backend', None) == 'tiles':
                     with tempfile.NamedTemporaryFile(dir=Path(save_path).parent, prefix='.native-', suffix='.mp4', delete=False) as pending:
                         native_pending = pending.name
                     infer_info.save_path = native_pending
@@ -3446,7 +3445,7 @@ def _apply_ten_second_config_args(args) -> None:
 def _apply_mmh3_config(service: VideoGenerationService, args, rank: int) -> None:
     """Apply MiniMax-H3 specific command line arguments."""
     from x_diffusers.adaptor.config import H3_CUDA_STARTUP_OPTIONS as STARTUP_OPTIONS
-    for name in ('h3_vae_backend', 'h3_vae_model_path', 'h3_vae_trust_remote_code', 'h3_reference_image_short_edge'):
+    for name in ('atten', 'h3_vae_backend', 'h3_vae_model_path', 'h3_reference_image_short_edge'):
         value = getattr(args, name, None)
         if value is not None:
             service.default_config[name] = value
@@ -3456,8 +3455,8 @@ def _apply_mmh3_config(service: VideoGenerationService, args, rank: int) -> None
         value = getattr(args, name, None)
         if value is not None:
             service.default_config[name] = value
-    if getattr(args, 'h3_cuda_precision', None) is not None:
-        service.default_config['h3_cuda_precision'] = args.h3_cuda_precision
+    if getattr(args, 'matmul_quant', None) is not None:
+        service.default_config['matmul_quant'] = args.matmul_quant
     if getattr(args, 'text_encoder_tp', None):
         service.default_config['text_encoder_tp'] = args.text_encoder_tp
         logger.info(f"[Rank {rank}] Text encoder TP set to: {args.text_encoder_tp}")
@@ -3554,6 +3553,7 @@ def _apply_service_config(service: VideoGenerationService, args, rank: int) -> N
 
 
 def main():
+    from x_diffusers.adaptor.config import H3_VAE_BACKENDS
     import argparse
     parser = argparse.ArgumentParser(description="Video Generation Service")
     from x_diffusers.adaptor.config import add_h3_refiner_arguments as add_arguments
@@ -3567,7 +3567,7 @@ def main():
     from x_diffusers.framework.h3_config import REFERENCE_RESIZE_MODES
     from x_diffusers.adaptor.validation import h3_reference_image_resize_mode as reference_image_resize_mode
     parser.add_argument('--h3_reference_image_resize_mode', choices=REFERENCE_RESIZE_MODES, default=None,
-                        help='Ref2VA Base reference image sizing (service default: max)')
+                        help='Ref2VA Base reference image sizing (default: max; explicit fixed short edge overrides the default)')
 
     parser.add_argument('--host', type=str, default='0.0.0.0', help='Service host')
     parser.add_argument('--port', type=int, default=5001, help='Service port')
@@ -3609,15 +3609,16 @@ def main():
     parser.add_argument('--service-mode', type=str, default=None,
                         choices=['t2va', 'fl2va', 'ref2va'],
                         help='Service mode: t2va (allows t2va+fl2va) or ref2va (allows ref2va only)')
-    parser.add_argument('--h3_cuda_precision', choices=['auto', 'none', 'fp8-bf16', 'fp8-sage'], default=None,
-                        help='CUDA H3 Base defaults to fp8-bf16; none selects legacy; NPU auto stays unchanged')
-    parser.add_argument('--h3_vae_backend', choices=['legacy', 'lightning', 'native-stream'], default=None,
-                        help='H3 decoder; changing the backend requires restarting the service')
+    parser.add_argument('--matmul_quant', choices=['none', 'fp8', 'int8', 'int4', 'mxfp4'], default=None,
+                        help='Model Linear quantization policy; overrides startup JSON; CUDA H3 FP8 includes DiT projections and input-refiner FFN')
+    parser.add_argument('--atten', choices=['none', 'cudnn', 'sage', 'laser', 'vc', 'rainfusion', 'sparse', 'mxfp4', 'sparge'], default=None,
+                        help='Attention policy for DiT and input Token Refiner; overrides startup JSON')
+    parser.add_argument('--h3_vae_backend', choices=H3_VAE_BACKENDS, default=None,
+                        help='H3 VAE decode: legacy=existing path, partition=canvas partitioning, tiles=model tile dispatch; changing mode requires restarting the service')
     parser.add_argument('--h3_vae_torch_compile', action=argparse.BooleanOptionalAction, default=None,
-                        help='CUDA-only opt-in Torch Compiler for the native-stream H3 VAE decoder tile subgraph; default off')
-    parser.add_argument('--h3_vae_model_path', default=None, help='Trusted native H3 video_vae directory')
-    parser.add_argument('--h3_vae_trust_remote_code', action='store_true', default=None,
-                        help='Authorize loading Python code from the native H3 VAE directory')
+                        help='CUDA-only opt-in Torch Compiler for the tiles H3 VAE decoder tile subgraph; default off')
+    parser.add_argument('--h3_vae_model_path', default=None,
+                        help='Optional Diffusers VAE component source override; default uses the main model index')
     parser.add_argument('--h3_parallel_mode', choices=['sp', 'tp_cp', 'tp_cp_shared', 'tp_sp'], default=None,
                         help='Experimental CUDA H3 TP + pure-Ulysses; default preserves SP')
     parser.add_argument('--h3_dit_tp', type=int, default=None)

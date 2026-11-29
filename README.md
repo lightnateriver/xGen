@@ -15,14 +15,14 @@ python -m pip check
 python tools/collect_env.py
 ```
 
-`--no-deps` 不补齐环境。模型、工作流、AdaLN 表和原生 VAE 须按 [模型与资产](docs/H3-MODELS.md) 配套准备；图像使用 [独立环境](docs/H3-IMAGE.md#environment)。
+`--no-deps` 不补齐环境。模型、工作流和 AdaLN 表须按 [模型与资产](docs/H3-MODELS.md) 配套准备；图像使用 [独立环境](docs/H3-IMAGE.md#environment)。
 
 ## 推荐配置
 
 | 用途 | 入口与配置 |
 |---|---|
-| 八卡 CUDA Base 视频 | [Sage-FP8 全并行、native-stream、BF16 AdaLN 表](docs/H3-CUDA.md) |
-| 八卡 NPU Base 视频 | [VC、Ascend 融合、INT8、full-parallel、native-stream](docs/H3-NPU-DEFAULT.md) |
+| 八卡 CUDA Base 视频 | [Sage-FP8 全并行、tiles、BF16 AdaLN 表](docs/H3-CUDA.md) |
+| 八卡 NPU Base 视频 | [VC、Ascend 融合、INT8、组件默认并行、tiles](docs/H3-NPU-DEFAULT.md) |
 | 四卡 NPU 图像 | [H3-Image 六步、文本 TP4/W8A8 与图像专用优化](docs/H3-IMAGE.md#npu-profile) |
 
 ## H3 权重下载
@@ -31,18 +31,18 @@ python tools/collect_env.py
 
 ## 离线生成
 
-完成相应设备的资产准备后，显式选择实际采样步数：
+当前推荐使用以下两份 MiniMax-H3 视频启动脚本：RTX 5090 使用 `infer_minimax_h3_ref2va_cuda5090.sh`，NPU B3 使用 `infer_minimax_h3_ref2va_npu_b3.sh`。两者当前均配置为八卡、768P、20 步 Ref2VA；完成资产准备后，修改脚本中的模型路径、参考素材和完整 prompt，再选择对应硬件执行：
 
 ```bash
-export BASE_MODEL=weights/base
-export PROMPT_FILE=inputs/prompt.txt
-export H3_VAE_MODEL_PATH=weights/native/FL2VA/video_vae
-export H3_VAE_TRUST_REMOTE_CODE=1
-export H3_BASE_STEPS=20
-bash example/diffusers/scripts/run_h3.sh cuda t2va 5 768p
+# RTX 5090
+bash example/diffusers/scripts/infer_minimax_h3_ref2va_cuda5090.sh
+# NPU B3
+bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh
 ```
 
-原生模型代码授权仅用于可信目录。NPU、首尾帧、Ref2VA 多媒体和 2K 的配套资产与命令见 [视频指南](docs/H3-VIDEO-QUICKSTART.md)，图像入口见 [Image](docs/H3-IMAGE.md)。
+两份脚本及配套服务 JSON 是当前 5090/B3 的配置参考，参数对照见[推荐脚本](docs/H3-VIDEO-QUICKSTART.md#hardware-profiles)。`run_h3.sh` 保留为通用工作流启动器，旧单任务脚本保留为兼容示例。T2VA、首尾帧和 2K 的配套资产与命令见[视频指南](docs/H3-VIDEO-QUICKSTART.md)，图像入口见 [Image](docs/H3-IMAGE.md)。
+
+VAE 默认按主模型的 Diffusers 组件索引加载，`tiles` 复用 `pipe.vae` 做分块、并行解码和流式输出；仅替换组件时设置 `h3_vae_model_path`，用法见[统一配置](docs/H3-CONFIGURATION.md#vae)。
 
 ## 在线服务
 

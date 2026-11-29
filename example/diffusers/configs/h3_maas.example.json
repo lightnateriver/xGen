@@ -10,15 +10,12 @@
   "num_inference_steps": 20,
   "fsdp": null,
   "atten": "none",
-  "matmul_quant": "none",
+  "matmul_quant": "fp8",
   "vae_matmul_quant": "none",
-  "h3_vae_backend": "native-stream",
+  "h3_vae_backend": "tiles",
   "rope_fused": false,
   "transformer_path": null,
   "adaln_cache_file": null,
-  "h3_cuda_precision": "auto",
-  "h3_vae_model_path": "weights/h3-native/video_vae",
-  "h3_vae_trust_remote_code": true,
   "h3_cuda_preset": "sage-fp8-full-parallel",
   "h3_cuda_adaln_mode": "auto"
 }

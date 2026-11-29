@@ -102,6 +102,7 @@ class RequestRuntimeTests(unittest.TestCase):
                     return result
 
                 pipe = Mock(side_effect=generate)
+                pipe.transformer._h3_precompute_conditioning = True
                 pipe.transformer._h3_attention_session.begin.side_effect = lambda args: (
                     events.append("begin")
                 )
@@ -121,7 +122,6 @@ class RequestRuntimeTests(unittest.TestCase):
                     phaa_num=2,
                     save_path="result.mp4",
                     h3_condition_overlap=True,
-                    h3_cuda_precompute_conditioning=True,
                 )
                 parameters = {"num_frames": 124, "prompt": "test"}
                 output = ["videos", "audio", "sampling_rate"]

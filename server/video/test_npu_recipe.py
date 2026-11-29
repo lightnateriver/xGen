@@ -13,7 +13,7 @@ from x_diffusers.adaptor.validation import validate_h3_npu_fusions as validate
 @pytest.mark.parametrize('disable_rope',[False,True])
 def test_npu_vc_startup_recipe_and_individual_override(tmp_path,monkeypatch,task,disable_rope):
     root=Path(video_server.__file__).resolve().parents[2]
-    name='h3_npu_ref2va' if task=='ref2va' else 'h3_npu_base'
+    name='h3_npu_b3_ref2va' if task=='ref2va' else 'h3_npu_base'
     config=root/'example/diffusers/configs'/(name+'.example.json')
     image=tmp_path/'reference.png'
     Image.new('RGB',(512,512),(80,90,100)).save(image)

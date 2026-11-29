@@ -6,8 +6,8 @@
 
 | 版本 | 主要能力 |
 |---|---|
-| v0.6 | 独立 H3-Image 生成/编辑；NPU 文本 W8A8、VC 与 Ascend 融合；Ref2VA 图片缩放选择；CUDA native-stream 可选 VAE 编译 |
-| v0.5 | CUDA/NPU 共用组件调度、full-parallel 与 native-stream；继续保留各自精度和后端约束 |
+| v0.6 | 独立 H3-Image 生成/编辑；NPU 文本 W8A8、VC 与 Ascend 融合；Ref2VA 图片缩放选择；CUDA tiles 可选 VAE 编译 |
+| v0.5 | CUDA/NPU 共用组件调度、组件默认并行与 tiles；继续保留各自精度和后端约束 |
 | v0.4 | CUDA H3 组件并行与全并行预设；MaaS V2、首尾帧、多媒体校验与输出发布 |
 | v0.3 系列 | CUDA 精度/通信适配与可选 Base attention，旧配置保留显式选择 |
 | v0.2 | 可选 Base → latent upscaler → Refiner 2K 链路 |
@@ -18,7 +18,7 @@
 1. **实际步数**：H3 的 `num_inference_steps` 填实际 Base DiT 次数。普通 NPU 21/51 点表分别匹配 20/50 次；Turbo/LoRA 调度按各自规则校验。不能只改文件名或请求步数。
 2. **模型与资产**：T2VA/I2VA 使用 FL2VA，Ref2VA 使用独立模型与表；CUDA/NPU 准备工具及布局不能混用。原始权重用于 owner，stripped Transformer 与对应表一起使用。
 3. **启动层级**：推荐 shell/JSON 会显式选择配置，低层 CLI 的未指定默认不一定相同。部署前查看 [CUDA](H3-CUDA.md)、[NPU](H3-NPU-DEFAULT.md) 或 [Image](H3-IMAGE.md)。
-4. **原生 VAE**：native-stream 需要独立可信 `video_vae` 目录和授权。更改 decoder、表模式、精度、并行或固定模型后重启，不能在同一常驻实例内热切换。
+4. **视频 VAE**：三个后端共用 Diffusers 组件加载，tiles 复用 `pipe.vae`，无需独立原生资产或授权。`h3_vae_model_path` 仅作为组件来源覆盖；更改 decoder、组件来源、表模式、精度、并行或固定模型后重启，不能在同一常驻实例内热切换。
 5. **服务协议**：普通 HTTP、旧任务接口和 MaaS V2 的状态、错误与交付字段分别遵守 [API](../server/video/MAAS-API.md)。模拟 IR/2K 不等于真实后端。
 6. **扩展能力**：TP/CP、条件重叠、编译、稀疏 attention 与 Turbo 均按 [统一配置](H3-CONFIGURATION.md) 的适用范围显式启用。
 

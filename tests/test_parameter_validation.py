@@ -42,7 +42,7 @@ class ParameterValidationTests(unittest.TestCase):
             ):
                 checks.validate_pipeline_args(args, "npu")
             self.assertEqual(args.model, "Wan2.2-T2V-A14B")
-            self.assertEqual(args.h3_cuda_precision, "none")
+            self.assertEqual(args.matmul_quant, "none")
 
     def test_existing_conflicts_keep_their_correction_behavior(self):
         checks = import_module("x_diffusers.adaptor.validation")

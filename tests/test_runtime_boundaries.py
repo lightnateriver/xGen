@@ -1,9 +1,11 @@
 """Refiner delivery, shared media and explicit model registration regression tests."""
 import ast
+import argparse
 from copy import deepcopy
 from contextlib import nullcontext
 from dataclasses import FrozenInstanceError
 import importlib.util
+import io
 import json
 import logging
 import os
@@ -21,6 +23,289 @@ sys.path.insert(0, str(ROOT / "x_diffusers"))
 from x_diffusers import framework
 from x_diffusers.adaptor import h3_runtime as runtime, validation
 from x_diffusers.framework.h3_config import H3RefinerConfig, H3RefinerRequest, H3RefinerResult, refiner_shape
+
+
+class VaeModeNameTests(unittest.TestCase):
+    def arguments(self, mode):
+        from x_diffusers.adaptor.config import parse_args
+
+        return parse_args(
+            argv=["--model", "MiniMax-H3", "--task_type", "t2va", "--sp", "8",
+                  "--h3_vae_backend", mode],
+            bootstrap_environment=False,
+        )
+
+    def test_offline_modes_select_the_existing_implementations(self):
+        for mode, internal in (("legacy", "none"), ("partition", "decoder"), ("tiles", "none")):
+            with self.subTest(mode=mode):
+                args = self.arguments(mode)
+                for _ in range(2):
+                    self.assertEqual(validation.resolve_vae_backend(args), mode)
+                    self.assertEqual(args.vae_lightning, internal)
+
+    def test_http_startup_accepts_the_same_three_modes(self):
+        from x_diffusers.adaptor.config import H3_VAE_BACKENDS
+
+        tree = ast.parse((ROOT / "server/video/video_server.py").read_text(encoding="utf-8"))
+        main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        option = next(node for node in ast.walk(main) if isinstance(node, ast.Call)
+                      and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument"
+                      and node.args and isinstance(node.args[0], ast.Constant)
+                      and node.args[0].value == "--h3_vae_backend")
+        parser = argparse.ArgumentParser()
+        definition = ast.fix_missing_locations(ast.Module(body=[ast.Expr(value=option)], type_ignores=[]))
+        exec(compile(definition, "<http-vae-option>", "exec"),
+             {"parser": parser, "H3_VAE_BACKENDS": H3_VAE_BACKENDS})
+        self.assertIsNone(parser.parse_args([]).h3_vae_backend)
+        for mode in ("legacy", "partition", "tiles"):
+            self.assertEqual(parser.parse_args(["--h3_vae_backend", mode]).h3_vae_backend, mode)
+        for removed in ("lightning", "native-stream"):
+            with self.subTest(removed=removed), patch("sys.stderr", new=io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    parser.parse_args(["--h3_vae_backend", removed])
+                self.assertEqual(failure.exception.code, 2)
+
+    def test_offline_and_programmatic_calls_reject_the_removed_names(self):
+        for removed in ("lightning", "native-stream"):
+            with self.subTest(removed=removed), patch("sys.stderr", new=io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    self.arguments(removed)
+                self.assertEqual(failure.exception.code, 2)
+                args = SimpleNamespace(model="MiniMax-H3", sp=8, h3_vae_backend=removed, vae_lightning="none")
+                with self.assertRaisesRegex(ValueError, "legacy, partition, tiles"):
+                    validation.resolve_vae_backend(args)
+
+
+class ReferenceResizeDefaultTests(unittest.TestCase):
+    def arguments(self, *options):
+        from x_diffusers.adaptor.config import parse_args
+
+        return parse_args(
+            argv=["--model", "MiniMax-H3", "--task_type", "ref2va", *options],
+            bootstrap_environment=False,
+        )
+
+    def test_offline_ref2va_defaults_to_max_without_loading_models(self):
+        before = set(sys.modules)
+        args = self.arguments()
+        self.assertEqual(args.h3_reference_image_resize_mode, "max")
+        self.assertFalse(any(name.split(".")[0] in {"torch", "diffusers", "x_base"}
+                             for name in set(sys.modules) - before))
+
+    def test_explicit_sizing_overrides_the_default(self):
+        for mode in ("diffusers", "max", "match"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.arguments("--h3_reference_image_resize_mode", mode).h3_reference_image_resize_mode, mode)
+        args = self.arguments("--h3_reference_image_short_edge", "768")
+        self.assertIsNone(args.h3_reference_image_resize_mode)
+        self.assertEqual(args.h3_reference_image_short_edge, 768)
+
+    def test_other_workflows_and_refiner_keep_their_existing_defaults(self):
+        from x_diffusers.adaptor.config import parse_args
+
+        self.assertIsNone(parse_args(argv=[], bootstrap_environment=False).h3_reference_image_resize_mode)
+        for task in ("t2va", "fl2va"):
+            self.assertIsNone(self.arguments("--task_type", task).h3_reference_image_resize_mode)
+        self.assertIsNone(self.arguments("--h3_refiner").h3_reference_image_resize_mode)
+
+    def test_conflicting_explicit_sizing_still_fails(self):
+        import io
+
+        with patch("sys.stderr", new=io.StringIO()) as error:
+            with self.assertRaises(SystemExit) as failure:
+                self.arguments("--h3_reference_image_resize_mode", "max", "--h3_reference_image_short_edge", "768")
+        self.assertEqual(failure.exception.code, 2)
+        self.assertIn("Set either", error.getvalue())
+
+    def test_default_sizing_caps_large_sources_and_preserves_aligned_small_sources(self):
+        from x_diffusers.framework.h3_config import reference_image_size
+
+        mode = self.arguments().h3_reference_image_resize_mode
+        for source, expected in (((640, 352), (640, 352)), ((1920, 1088), (1920, 1088)),
+                                 ((4000, 3000), (2720, 2048)), ((5760, 5760), (2048, 2048))):
+            with self.subTest(source=source):
+                self.assertEqual(reference_image_size(*source, 1344, 768, 32, mode), expected)
+
+    def test_programmatic_requests_use_the_shared_default(self):
+        for refiner in (False, True):
+            parameters = {}
+            args = SimpleNamespace(task_type="ref2va", h3_refiner=refiner, reference_paths=["reference.png"])
+            with (patch.object(runtime, "load_h3_references", return_value=["loaded"]),
+                  patch.object(validation, "h3_reference_conditioning", return_value="video"),
+                  patch.object(runtime, "select_h3_adaln")):
+                runtime.prepare_h3_media(object(), args, parameters)
+            self.assertEqual(parameters.get("h3_reference_image_resize_mode"), None if refiner else "max")
+
+    def test_http_and_cli_share_contextual_defaults_and_preserve_deployment_overrides(self):
+        from typing import Any, Dict, Optional
+
+        source = ROOT / "server/video/video_server.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "VideoGenerationService")
+        method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_build_args")
+        namespace = dict(Any=Any, Dict=Dict, Optional=Optional,
+                         MMH3_RESOLUTION_MAP={"768p": {"16:9": (1344, 768)}})
+        exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
+
+        class ConfigReady(Exception):
+            pass
+
+        def capture(config):
+            raise ConfigReady(config)
+
+        for task, startup, request, expected in (
+            ("ref2va", {}, {}, "max"),
+            ("ref2va", {"h3_reference_image_resize_mode": "diffusers"}, {}, "diffusers"),
+            ("ref2va", {"h3_reference_image_resize_mode": "match"}, {}, "match"),
+            ("ref2va", {"h3_reference_image_short_edge": 768}, {}, None),
+            ("ref2va", {"h3_refiner": True}, {}, None),
+            ("t2va", {}, {}, None),
+            ("t2va", {}, {"task_type": "ref2va"}, "max"),
+            ("ref2va", {}, {"h3_reference_image_resize_mode": "match"}, "max"),
+        ):
+            with self.subTest(task=task, startup=startup, request=request):
+                deployment = dict(model="MiniMax-H3", task_type=task, **startup)
+                service = SimpleNamespace(default_config=dict(deployment), maas=False,
+                                          _update_basic_config=lambda *args: None,
+                                          _update_path_config=lambda *args: None, _config_to_arg_list=capture)
+                with self.assertRaises(ConfigReady) as ready:
+                    namespace["_build_args"](service, request, require_prompt=False)
+                self.assertEqual(ready.exception.args[0].get("h3_reference_image_resize_mode"), expected)
+                self.assertEqual(service.default_config, deployment)
+
+
+class VaeComponentTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        tree = ast.parse((ROOT / "x_diffusers/x_diffusers/adaptor/load_pipe.py").read_text(encoding="utf-8"))
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ("load_h3_components", "configure_h3_vae_backend", "_pipe_to_device_full")]
+        self.scope = {"logger": Mock(), "_is_fsdp": lambda module: False, "device_type": lambda: "npu"}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), "<component-loader>", "exec"), self.scope)
+
+    def options(self, **overrides):
+        from x_diffusers.adaptor.config import parse_args
+
+        args = parse_args(argv=["--model", "MiniMax-H3", "--task_type", "ref2va",
+                                "--h3_vae_backend", "tiles", "--sp", "8",
+                                "--matmul_quant", "none"], bootstrap_environment=False)
+        args.pretrained_model_name_or_path = str(self.root)
+        for key, value in overrides.items():
+            setattr(args, key, value)
+        return args
+
+    def pipeline(self):
+        return SimpleNamespace(vae=object(), load_components=Mock(),
+                               pixel_mean=(.485, .456, .406), pixel_std=(.229, .224, .225))
+
+    def test_default_delegates_component_location_to_diffusers(self):
+        pipe, args, dtypes = self.pipeline(), self.options(), {"vae": "fp32"}
+        original = pipe.vae
+        self.scope["load_h3_components"](pipe, args, dtypes, workflow="fl2va")
+        pipe.load_components.assert_called_once_with(dtype=dtypes,
+            pretrained_model_name_or_path=str(self.root), workflow="fl2va")
+        self.assertIs(pipe.vae, original)
+        self.assertEqual(pipe._h3_vae_source_key, (str(self.root.resolve()), None))
+
+    def test_component_overrides_preserve_other_sources_and_workflow(self):
+        for task, transformer_name in (("ref2va", "transformer_ref"), ("fl2va", "transformer")):
+            with self.subTest(task=task):
+                pipe = self.pipeline()
+                args = self.options(task_type=task, transformer_path="cache/dit", h3_vae_model_path="custom/vae")
+                self.scope["load_h3_components"](pipe, args, "fp32", workflow=task)
+                pipe.load_components.assert_called_once_with(dtype="fp32", workflow=task,
+                    pretrained_model_name_or_path={"default": str(self.root), transformer_name: "cache/dit", "vae": "custom/vae"},
+                    subfolder={transformer_name: "", "vae": ""})
+
+    def test_override_alone_does_not_override_other_component_subfolders(self):
+        pipe = self.pipeline()
+        self.scope["load_h3_components"](pipe, self.options(h3_vae_model_path="org/vae"), "fp32")
+        self.assertEqual(pipe.load_components.call_args.kwargs["subfolder"], {"vae": ""})
+        self.assertEqual(pipe.load_components.call_args.kwargs["pretrained_model_name_or_path"],
+                         {"default": str(self.root), "vae": "org/vae"})
+
+    def test_component_failure_does_not_retry_another_model_layout(self):
+        pipe = self.pipeline()
+        pipe.load_components.side_effect = FileNotFoundError("component missing")
+        with self.assertRaisesRegex(FileNotFoundError, "component missing"):
+            self.scope["load_h3_components"](pipe, self.options(h3_vae_model_path="missing"), "fp32")
+        self.assertEqual(pipe.load_components.call_count, 1)
+
+    def test_logged_component_failure_is_fatal_when_diffusers_returns_none(self):
+        pipe = self.pipeline()
+        pipe.vae = None
+        with self.assertRaisesRegex(RuntimeError, "could not load.*override"):
+            self.scope["load_h3_components"](pipe, self.options(h3_vae_model_path="override"), "fp32")
+        self.assertEqual(pipe.load_components.call_count, 1)
+        self.assertFalse(hasattr(pipe, "_h3_vae_source_key"))
+
+    def test_stream_assembly_reuses_the_loaded_vae_and_rejects_replacement(self):
+        pipe, args = self.pipeline(), self.options()
+        factory = Mock(side_effect=lambda vae, device, **kwargs: SimpleNamespace(vae=vae))
+        with patch.dict(sys.modules, {"x_diffusers.framework.vae.minimax_h3": SimpleNamespace(H3StreamDecoder=factory)}):
+            configure = self.scope["configure_h3_vae_backend"]
+            configure(pipe, args, "npu:0")
+            configure(pipe, args, "npu:0")
+            factory.assert_called_once_with(pipe.vae, "npu:0", pixel_mean=pipe.pixel_mean,
+                pixel_std=pipe.pixel_std, fp16_linears=True, torch_compile=False)
+            pipe.vae = object()
+            with self.assertRaisesRegex(ValueError, "Restart.*component"):
+                configure(pipe, args, "npu:0")
+
+    def test_stream_assembly_rejects_source_changes(self):
+        args, pipe = self.options(), self.pipeline()
+        pipe._h3_vae_source_key = validation.h3_vae_source_key(args)
+        args.h3_vae_model_path = "replacement"
+        with self.assertRaisesRegex(ValueError, "Restart.*source"):
+            self.scope["configure_h3_vae_backend"](pipe, args, "npu:0")
+
+    def test_component_override_is_supported_by_every_h3_backend(self):
+        with patch.object(validation, "_distributed", return_value=SimpleNamespace(is_initialized=lambda: False)):
+            for selected in ("legacy", "partition", "tiles"):
+                for backend in ("cuda", "npu"):
+                    validation.validate_h3_vae(self.options(h3_vae_backend=selected, h3_vae_model_path="override"), backend)
+            with self.assertRaisesRegex(ValueError, "requires MiniMax-H3"):
+                validation.validate_h3_vae(self.options(model="Wan", h3_vae_backend="legacy", h3_vae_model_path="override"), "npu")
+            with self.assertRaisesRegex(ValueError, "vae_matmul_quant none"):
+                validation.validate_h3_vae(self.options(vae_matmul_quant="int8"), "npu")
+
+    def test_resident_service_checks_component_identity_and_sources(self):
+        args, pipe = self.options(), self.pipeline()
+        validation.resolve_h3_options(args, "npu")
+        pipe._h3_vae_backend_name = "tiles"
+        pipe._h3_vae_decode_backend = SimpleNamespace(vae=pipe.vae)
+        pipe._h3_vae_source_key = validation.h3_vae_source_key(args)
+        manager = SimpleNamespace(pipe=None)
+        with patch.object(validation, "_distributed", return_value=SimpleNamespace(is_initialized=lambda: False)), \
+                patch.object(validation, "commit_h3_environment"):
+            validation.validate_h3_manager(manager, args, "npu")
+            manager.pipe = pipe
+            validation.validate_h3_manager(manager, args, "npu")
+            args.h3_vae_model_path = "replacement"
+            with self.assertRaisesRegex(ValueError, "Restart.*checkpoint"):
+                validation.validate_h3_manager(manager, args, "npu")
+            args.h3_vae_model_path = None
+            pipe.vae = object()
+            with self.assertRaisesRegex(ValueError, "Restart.*checkpoint"):
+                validation.validate_h3_manager(manager, args, "npu")
+
+    def test_device_placement_keeps_decoder_staged_and_restores_component_on_error(self):
+        vae = SimpleNamespace(encoder=Mock(), quant_conv=Mock(), decoder=Mock(), post_quant_conv=Mock())
+        pipe = SimpleNamespace(vae=vae, _h3_vae_decode_backend=object())
+        observed = []
+        pipe.to = Mock(side_effect=lambda device: observed.append(pipe.vae))
+        self.scope["_pipe_to_device_full"](pipe, self.options())
+        self.assertEqual(observed, [None])
+        self.assertIs(pipe.vae, vae)
+        vae.encoder.to.assert_called_once_with("npu")
+        vae.decoder.to.assert_not_called()
+        vae.post_quant_conv.to.assert_not_called()
+        pipe.to.side_effect = RuntimeError("placement failed")
+        with self.assertRaisesRegex(RuntimeError, "placement failed"):
+            self.scope["_pipe_to_device_full"](pipe, self.options())
+        self.assertIs(pipe.vae, vae)
 
 
 class PackageInitializationTests(unittest.TestCase):

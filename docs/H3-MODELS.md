@@ -49,21 +49,18 @@ hf download MiniMaxAI/MiniMax-H3 \
 weights/base/transformer/           原始 FL2VA Transformer
 weights/base/transformer_ref/       原始 Ref2VA Transformer
 weights/base/...                    文本、处理器、VAE、音频和调度组件
-weights/native/FL2VA/video_vae/      独立原生视频 VAE
+weights/base/vae/                   Diffusers 视频 VAE，由组件索引声明
 model-cache/                       NPU 预处理资产
 ```
 
-<a id="native-vae"></a>
-## 原生视频 VAE
+<a id="vae-component"></a>
+## 视频 VAE 组件
 
-Native-stream 使用原生 `video_vae`，包括 Python 实现、`config.json` 和 `source/` 权重；它不同于上方转换后的 `vae/` 组件。
+视频 VAE 按 `modular_model_index.json` 的组件声明加载，官方 H3 声明为 `AutoencoderKLMiniMaxH3`、子目录 `vae/`。上面的 Base 下载命令已包含所需配置和权重。
 
-```bash
-hf download MiniMaxAI/MiniMax-H3 --revision 5d9b308a59ab12e67147f191e184baf704185bd1 \
-  --include 'FL2VA/video_vae/*' --local-dir weights/native
-```
+`tiles` 直接复用已加载的 `pipe.vae`，在它的时序分块、空间 tile 和 blend 接口上适配并行解码与异步 MP4 输出，不需要额外的原生 `video_vae` 资产或模型目录中的 Python 实现。
 
-设置 `H3_VAE_MODEL_PATH=weights/native/FL2VA/video_vae`。仅对已确认可信的本地模型代码设置 `H3_VAE_TRUST_REMOTE_CODE=1`。后端、量化和编译约束见 [VAE 配置](H3-CONFIGURATION.md#vae)。
+只有替换 VAE 组件时才使用 `H3_VAE_MODEL_PATH`（CLI 为 `--h3_vae_model_path`）。该路径指向兼容的 Diffusers VAE 组件目录或组件仓库根，由 `load_components` 覆盖 `vae` 的加载来源；其他组件继续按主模型索引加载。覆盖同样适用于 legacy/partition，加载失败直接报错。后端、量化和编译约束见 [VAE 配置](H3-CONFIGURATION.md#vae)。
 
 <a id="adaln-cuda"></a>
 ## CUDA AdaLN 资产

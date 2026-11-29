@@ -31,9 +31,24 @@ def load_vae_backend_configurator():
 configure_h3_vae_backend = load_vae_backend_configurator()
 
 
+def pipeline(**overrides):
+    return SimpleNamespace(**dict(dict(vae=object(), pixel_mean=(.485,.456,.406),
+                                      pixel_std=(.229,.224,.225)), **overrides))
+
+
 def options(**kw):
     return SimpleNamespace(**dict(dict(model='MiniMax-H3',h3_vae_backend='legacy',h3_vae_model_path=None,
-                                      h3_vae_trust_remote_code=False,vae_lightning='none',sp=8),**kw))
+                                      vae_lightning='none',sp=8),**kw))
+
+
+@pytest.fixture
+def vae_checkpoint(tmp_path):
+    path = tmp_path / 'vae'
+    path.mkdir()
+    (path / 'config.json').write_text(json.dumps({
+        '_class_name': 'AutoencoderKLMiniMaxH3'
+    }))
+    return str(path.resolve())
 
 
 def test_vendored_source_hashes_match_lf_canonical_files():
@@ -47,7 +62,7 @@ def test_vendored_source_hashes_match_lf_canonical_files():
 
 def test_legacy_does_not_construct_a_backend(monkeypatch):
     def fail(*a,**kw):raise AssertionError('legacy loaded new checkpoint')
-    monkeypatch.setattr(omni_decoder,'OmniH3Decoder',fail)
+    monkeypatch.setattr(omni_decoder,'H3StreamDecoder',fail)
     pipe=SimpleNamespace()
     validate_h3_vae(options(),'npu')
     configure_h3_vae_backend(pipe,options(),torch.device('cpu'))
@@ -55,42 +70,42 @@ def test_legacy_does_not_construct_a_backend(monkeypatch):
 
 
 @pytest.mark.parametrize('device_type', ['cuda','npu'])
-def test_lightning_selects_original_decoder_without_native_checkpoint(monkeypatch,device_type):
-    def fail(*a,**kw):raise AssertionError('Lightning constructed native decoder')
-    monkeypatch.setattr(omni_decoder,'OmniH3Decoder',fail)
-    args=options(h3_vae_backend='lightning')
+def test_partition_selects_original_decoder_without_vae_checkpoint(monkeypatch,device_type):
+    def fail(*a,**kw):raise AssertionError('Partition constructed tiles decoder')
+    monkeypatch.setattr(omni_decoder,'H3StreamDecoder',fail)
+    args=options(h3_vae_backend='partition')
     validate_h3_vae(args,device_type)
     pipe=SimpleNamespace()
     configure_h3_vae_backend(pipe,args,torch.device('cpu'))
-    assert args.vae_lightning=='decoder' and pipe._h3_vae_backend_name=='lightning'
+    assert args.vae_lightning=='decoder' and pipe._h3_vae_backend_name=='partition'
     assert not hasattr(pipe,'_h3_vae_decode_backend')
 
 
-def test_native_stream_npu_options_do_not_construct_cuda_objects(monkeypatch):
+def test_tiles_npu_options_do_not_construct_cuda_objects(monkeypatch,vae_checkpoint):
     def fail(*a,**kw):raise AssertionError('validation allocated an accelerator object')
     monkeypatch.setattr(torch.cuda,'Stream',fail)
-    args=options(h3_vae_backend='native-stream',h3_vae_model_path='weights/video_vae',h3_vae_trust_remote_code=True)
+    args=options(h3_vae_backend='tiles',h3_vae_model_path=vae_checkpoint)
     validate_h3_vae(args,'npu')
     assert args.vae_lightning=='none'
 
 
 @pytest.mark.parametrize('device_type',['cuda','npu'])
-@pytest.mark.parametrize('selected',['legacy','lightning','native-stream'])
-def test_all_three_backends_validate_on_both_devices(device_type,selected):
-    extra=dict(h3_vae_model_path='weights/video_vae',h3_vae_trust_remote_code=True) if selected=='native-stream' else {}
+@pytest.mark.parametrize('selected',['legacy','partition','tiles'])
+def test_all_three_backends_validate_on_both_devices(device_type,selected,vae_checkpoint):
+    extra=dict(h3_vae_model_path=vae_checkpoint) if selected=='tiles' else {}
     validate_h3_vae(options(h3_vae_backend=selected,**extra),device_type)
 
 
 @pytest.mark.parametrize('backend',['cuda','npu'])
-@pytest.mark.parametrize('profile',['none','fp8-bf16','fp8-sage'])
-def test_native_backend_reuses_fp16_linear_storage_on_both_devices(monkeypatch,backend,profile):
+@pytest.mark.parametrize('profile',['none','fp8','fp8'])
+def test_tiles_backend_reuses_fp16_linear_storage_on_both_devices(monkeypatch,backend,profile,vae_checkpoint):
     captured={}
-    def construct(path,device,**kw):
-        captured.update(kw);return SimpleNamespace(path=path)
-    monkeypatch.setattr(omni_decoder,'OmniH3Decoder',construct)
-    args=options(h3_vae_backend='native-stream',h3_vae_model_path='weights/video_vae',
-                 h3_vae_trust_remote_code=True,h3_cuda_precision=profile)
-    configure_h3_vae_backend(SimpleNamespace(),args,backend+':0')
+    def construct(vae,device,**kw):
+        captured.update(kw);return SimpleNamespace(vae=vae)
+    monkeypatch.setattr(omni_decoder,'H3StreamDecoder',construct)
+    args=options(h3_vae_backend='tiles',h3_vae_model_path=vae_checkpoint,
+                 matmul_quant=profile)
+    configure_h3_vae_backend(pipeline(),args,backend+':0')
     assert captured['fp16_linears'] is True
 
 
@@ -102,21 +117,21 @@ def test_fp16_storage_preserves_non_linear_parameters():
     assert decoder[1].weight.dtype==decoder[2].weight.dtype==torch.float32
 
 
-@pytest.mark.parametrize('old,new', [('legacy','lightning'),('lightning','legacy')])
-def test_resident_service_requires_restart_to_change_lightning(old,new):
+@pytest.mark.parametrize('old,new', [('legacy','partition'),('partition','legacy')])
+def test_resident_service_requires_restart_to_change_partition(old,new):
     from x_diffusers.adaptor.validation import validate_h3_manager as validate_manager
-    args=options(h3_vae_backend=new,h3_cuda_precision='none')
+    args=options(h3_vae_backend=new,matmul_quant='none')
     manager=SimpleNamespace(pipe=SimpleNamespace(_h3_vae_backend_name=old))
     with pytest.raises(ValueError,match='Restart the service to change H3 VAE'):
         validate_manager(manager,args,'cuda')
 
 
 @pytest.mark.parametrize('kw,backend',[
-    ({'h3_vae_backend':'native-stream'},'cuda'),
-    ({'h3_vae_backend':'native-stream','h3_vae_model_path':'weights/video_vae','h3_vae_trust_remote_code':True},'cpu'),
-    ({'h3_vae_backend':'native-stream','h3_vae_model_path':'weights/video_vae','h3_vae_trust_remote_code':True,'vae_lightning':'decoder'},'cuda'),
-    ({'h3_vae_model_path':'weights/video_vae'},'cuda'),
-    ({'h3_vae_backend':'native-stream','h3_vae_model_path':'weights/video_vae','h3_vae_trust_remote_code':True,'vae_matmul_quant':'int8'},'npu'),
+    ({'h3_vae_backend':'tiles'},'cpu'),
+    ({'h3_vae_backend':'tiles','h3_vae_model_path':'weights/video_vae'},'cpu'),
+    ({'h3_vae_backend':'tiles','h3_vae_model_path':'weights/video_vae','vae_lightning':'decoder'},'cuda'),
+    ({'model':'Wan','h3_vae_model_path':'weights/video_vae'},'cuda'),
+    ({'h3_vae_backend':'tiles','h3_vae_model_path':'weights/video_vae','vae_matmul_quant':'int8'},'npu'),
 ])
 def test_reject_invalid_combinations(kw,backend):
     with pytest.raises(ValueError):validate_h3_vae(options(**kw),backend)
@@ -170,19 +185,22 @@ def test_decoder_linear_storage_reuses_existing_fp16_policy_only_for_linears():
     assert decoder[1].weight.dtype==torch.float32
 
 
-def test_configure_reuses_installed_backend(monkeypatch):
-    existing=SimpleNamespace(path='weights/video_vae')
-    pipe=SimpleNamespace(_h3_vae_decode_backend=existing)
+def test_configure_reuses_installed_backend(monkeypatch,vae_checkpoint):
+    existing=SimpleNamespace(vae=object())
+    pipe=pipeline(vae=existing.vae,_h3_vae_decode_backend=existing)
     def fail(*a,**kw):raise AssertionError('reloaded resident backend')
-    monkeypatch.setattr(omni_decoder,'OmniH3Decoder',fail)
-    configure_h3_vae_backend(pipe,options(h3_vae_backend='native-stream',h3_vae_model_path=existing.path),'cuda')
+    monkeypatch.setattr(omni_decoder,'H3StreamDecoder',fail)
+    configure_h3_vae_backend(pipe,options(h3_vae_backend='tiles',h3_vae_model_path=vae_checkpoint),'cuda')
     assert pipe._h3_vae_decode_backend is existing
+    other = Path(vae_checkpoint).parent / 'different'
+    other.mkdir()
+    (other / 'config.json').write_bytes((Path(vae_checkpoint) / 'config.json').read_bytes())
     with pytest.raises(ValueError,match='Restart'):
-        configure_h3_vae_backend(pipe,options(h3_vae_backend='native-stream',h3_vae_model_path='different'),'cuda')
+        configure_h3_vae_backend(pipe,options(h3_vae_backend='tiles',h3_vae_model_path=str(other)),'cuda')
 
 
 def test_latent_output_bypasses_device_staging():
-    backend=object.__new__(omni_decoder.OmniH3Decoder)
+    backend=object.__new__(omni_decoder.H3StreamDecoder)
     values=SimpleNamespace(output_type='latent',latents=torch.zeros(1,24,4,16,16))
     block=SimpleNamespace(get_block_state=lambda state:values,set_block_state=lambda state,value:None)
     backend.decode_video(block,SimpleNamespace(),{})
@@ -190,7 +208,7 @@ def test_latent_output_bypasses_device_staging():
 
 
 def test_audio_context_cleared_after_video_failure():
-    backend=object.__new__(omni_decoder.OmniH3Decoder)
+    backend=object.__new__(omni_decoder.H3StreamDecoder)
     audio=torch.zeros(1,2,100)
     state={'audio':audio,'sampling_rate':32000}
     def fail(pipe,state):
@@ -210,12 +228,12 @@ def test_master_restoration_attempted_after_each_staging_failure(monkeypatch,fai
         calls.append(name)
         if name==failure:raise RuntimeError(name+' injected')
         return torch.zeros(1,3,1,4,4)
-    backend=object.__new__(omni_decoder.OmniH3Decoder)
+    backend=object.__new__(omni_decoder.H3StreamDecoder)
     backend.device=torch.device('cpu')
     backend.group=SimpleNamespace(onload_=lambda:stage('onload'),offload_=lambda:stage('offload'),
                                   stream=SimpleNamespace(synchronize=lambda:stage('stream')))
     backend.device_module=SimpleNamespace(synchronize=lambda device:stage('device'))
-    backend.vae=SimpleNamespace(decode_dtype=torch.float16,decode_latent=lambda z:stage('decode'))
+    backend.stream=SimpleNamespace(decode_dtype=torch.float16,decode_latent=lambda z:stage('decode'))
     values=SimpleNamespace(output_type='np',latents=torch.zeros(1))
     block=SimpleNamespace(get_block_state=lambda s:values,set_block_state=lambda s,v:None)
     pipe=SimpleNamespace(video_processor=SimpleNamespace(postprocess_video=lambda x,**kw:x),
@@ -243,9 +261,9 @@ def test_encoder_abort_cannot_skip_restoration_or_hide_original_error(monkeypatc
     monkeypatch.setattr(chunked_video,'ChunkedVideoMP4Session',lambda **kw:session)
     monkeypatch.setattr(chunked_video,'decode_to_mp4',decode)
     monkeypatch.setattr(torch,'autocast',lambda *a,**kw:nullcontext())
-    backend=object.__new__(omni_decoder.OmniH3Decoder)
+    backend=object.__new__(omni_decoder.H3StreamDecoder)
     backend.device=torch.device('cpu');backend.audio=backend.sample_rate=None
-    backend.vae=SimpleNamespace(decode_dtype=torch.float16,chunk_value_range=(0.,1.))
+    backend.stream=SimpleNamespace(decode_dtype=torch.float16,chunk_value_range=(0.,1.))
     backend.group=SimpleNamespace(onload_=lambda:None,offload_=lambda:calls.append('offload'),
                                   stream=SimpleNamespace(synchronize=lambda:None))
     backend.device_module=SimpleNamespace(synchronize=lambda device:calls.append('device'))
@@ -261,13 +279,15 @@ def test_encoder_abort_cannot_skip_restoration_or_hide_original_error(monkeypatc
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(),reason='CUDA native checkpoint smoke')
-def test_native_backend_reuses_cpu_master_and_restores_after_error(tmp_path):
+def test_tiles_backend_reuses_cpu_master_and_restores_after_error(tmp_path):
     import os
-    checkpoint=os.environ.get('XGEN_TEST_NATIVE_VAE')
-    if not checkpoint:pytest.skip('set XGEN_TEST_NATIVE_VAE for model smoke')
+    checkpoint=os.environ.get('XGEN_TEST_H3_VAE')
+    if not checkpoint:pytest.skip('set XGEN_TEST_H3_VAE to a Diffusers VAE component for model smoke')
     from x_base.utils.infer_info import infer_info
-    backend=omni_decoder.OmniH3Decoder(checkpoint,'cuda:0',trust_remote_code=True)
-    identity=[(id(p),p.data_ptr()) for p in backend.vae.model.parameters()]
+    from diffusers import AutoencoderKLMiniMaxH3
+    vae=AutoencoderKLMiniMaxH3.from_pretrained(checkpoint,torch_dtype=torch.float32)
+    backend=omni_decoder.H3StreamDecoder(vae,'cuda:0',pixel_mean=(.485,.456,.406),pixel_std=(.229,.224,.225))
+    identity=[(id(p),p.data_ptr()) for p in backend.vae.decoder.parameters()]
     infer_info.height=infer_info.save_height=256
     infer_info.width=infer_info.save_width=256
     infer_info.fps=24
@@ -278,9 +298,9 @@ def test_native_backend_reuses_cpu_master_and_restores_after_error(tmp_path):
         infer_info.save_path=str(tmp_path/f'video-{i}.mp4')
         backend.decode_video(block,pipe,{})
         assert Path(infer_info.save_path).stat().st_size>100 and infer_info._route_b_saved
-        assert all(p.device.type=='cpu' for p in backend.vae.model.parameters())
-        assert identity==[(id(p),p.data_ptr()) for p in backend.vae.model.parameters()]
+        assert all(p.device.type=='cpu' for p in backend.vae.decoder.parameters())
+        assert identity==[(id(p),p.data_ptr()) for p in backend.vae.decoder.parameters()]
     values.latents=values.latents.expand(2,-1,-1,-1,-1)
     with pytest.raises(ValueError,match='one video'):backend.decode_video(block,pipe,{})
     assert not infer_info._route_b_saved
-    assert identity==[(id(p),p.data_ptr()) for p in backend.vae.model.parameters()]
+    assert identity==[(id(p),p.data_ptr()) for p in backend.vae.decoder.parameters()]

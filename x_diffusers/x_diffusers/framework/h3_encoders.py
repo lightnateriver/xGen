@@ -191,6 +191,15 @@ class VisionSP:
         return output
 
 
+def configure_vision(visual, options, group_getter):
+    """Select full-context visual SP from the available component group."""
+    if not options.component_parallel:
+        return
+    if visual.config.num_heads % options.world_size or hasattr(visual, "_h3_sp_metrics"):
+        return
+    install_vision_sp(visual, group_getter)
+
+
 def install_vision_sp(visual, group_getter):
     adapter = VisionSP(group_getter)
     for block in visual.blocks:

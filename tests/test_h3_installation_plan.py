@@ -44,7 +44,7 @@ class InstallationPlanTests(unittest.TestCase):
             return load_resolver()(args, pipe)
 
     def test_snapshot_is_model_owned_immutable_and_reused(self):
-        args = SimpleNamespace(h3_cuda_precision="none")
+        args = SimpleNamespace(matmul_quant="none")
         pipe = SimpleNamespace()
         first = self.resolve(args, pipe)
         self.assertIs(self.resolve(args, pipe), first)
@@ -55,16 +55,26 @@ class InstallationPlanTests(unittest.TestCase):
             first.sp = 8
 
     def test_changed_installation_switch_requires_rebuild(self):
-        args = SimpleNamespace(h3_cuda_precision="none")
+        args = SimpleNamespace(matmul_quant="none")
         pipe = SimpleNamespace()
         self.resolve(args, pipe)
         args.h3_cuda_refiner_ff_chunk_size = 2048
         with self.assertRaisesRegex(ValueError, "Restart"):
             self.resolve(args, pipe)
 
+    def test_attention_snapshot_uses_actual_device_and_cannot_change_after_build(self):
+        args = SimpleNamespace(matmul_quant="fp8", backend="npu", atten="sage")
+        pipe = SimpleNamespace()
+        first = self.resolve(args, pipe)
+        self.assertEqual(first.backend, "cuda")
+        self.assertEqual(first.attention_backends, ("sage", "cudnn"))
+        args.atten = "none"
+        with self.assertRaisesRegex(ValueError, "Restart"):
+            self.resolve(args, pipe)
+
     def test_request_content_is_not_part_of_installation_identity(self):
         args = SimpleNamespace(
-            h3_cuda_precision="none", prompt="first", seed=1, frames=124
+            matmul_quant="none", prompt="first", seed=1, frames=124
         )
         pipe = SimpleNamespace()
         first = self.resolve(args, pipe)
@@ -72,7 +82,7 @@ class InstallationPlanTests(unittest.TestCase):
         self.assertIs(self.resolve(args, pipe), first)
 
     def test_fp8_preset_fusions_are_captured_once_at_the_application_boundary(self):
-        args = SimpleNamespace(h3_cuda_precision="fp8-bf16")
+        args = SimpleNamespace(matmul_quant="fp8")
         pipe = SimpleNamespace()
         with patch.dict(os.environ, {"XGEN_H3_FUSED_OUTPUT_ADALN": "1"}):
             first = self.resolve(args, pipe)

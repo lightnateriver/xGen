@@ -95,6 +95,7 @@ class AttentionManager:
     def __init__(self):
         self.is_sage_attention = False
         self.cuda_attention = None
+        self.cuda_dense_attention = None
         self.is_laser_attention = False
         self.is_sparse_attention = False
         self.is_vc_attention = False
@@ -142,11 +143,15 @@ class AttentionManager:
         self.is_rainfusion_attention = False
 
     def configure_cuda_attention(self, backend):
-        if backend not in ("none", "sage", "sparge"):
+        if backend not in ("none", "cudnn", "sage", "sparge"):
             raise ValueError(f"Unsupported CUDA attention backend: {backend}")
         self.cuda_attention = None
+        self.cuda_dense_attention = None
         self.cuda_attention_head_chunk = 0
-        if backend == "sage":
+        if backend == "cudnn":
+            from .h3_dense_cuda import H3DenseCUDA
+            self.cuda_dense_attention = H3DenseCUDA()
+        elif backend == "sage":
             from sageattention import sageattn
             self.cuda_attention = sageattn
         elif backend == "sparge":
@@ -173,6 +178,7 @@ class AttentionManager:
     def disable_sage_attention(self):
         self.is_sage_attention = False
         self.cuda_attention = None
+        self.cuda_dense_attention = None
 
     def enable_laser_attention(self):
         if not LA_AVAILABLE:
@@ -355,6 +361,11 @@ class AttentionManager:
             return base_attention_infer(query, key, value)
 
     def attention(self, query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None):
+        if query.is_cuda and self.cuda_dense_attention is not None:
+            return self.cuda_dense_attention(
+                query, key, value, attn_mask=attn_mask, dropout_p=dropout_p,
+                is_causal=is_causal, scale=scale,
+            )
         if query.is_cuda and self.cuda_attention is not None:
             if (attn_mask is not None or dropout_p or query.shape[-1] not in (64, 128)
                     or query.dtype not in (torch.float16, torch.bfloat16)

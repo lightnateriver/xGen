@@ -7,18 +7,18 @@ import pytest
 
 ROOT=Path(__file__).resolve().parents[2]
 BASELINE='608142655eb5766280625b5923f1018b00f616e5'
-FLAGS={'h3_cuda_precision':'none', 'h3_parallel_mode':'sp', 'h3_dit_tp':1,
+FLAGS={'matmul_quant':'none', 'h3_parallel_mode':'sp', 'h3_dit_tp':1,
        'h3_tp_comm':'bf16', 'h3_cp_comm':'auto', '_h3_tp_cp':False, '_h3_parallel_config':None}
 FLAGS.update({name:False for name in (
     'h3_cuda_local_input','h3_cuda_local_output','h3_cuda_precompute_conditioning',
     '_h3_cuda_local_input','_h3_cuda_local_output','_h3_precompute_conditioning')})
-FLAGS.update(h3_cuda_preset=None,_h3_cuda_precision_key=None,_h3_shared_sequence_exchange=None)
+FLAGS.update(h3_cuda_preset=None,_h3_matmul_quant_key=None,_h3_shared_sequence_exchange=None)
 FLAGS.update(h3_cuda_linear_tp=1,h3_cuda_conditioning_offload=False,
     h3_cuda_reference_offload=False,h3_cuda_refiner_ff_chunk_size=0,
     h3_cuda_input_refiner='none',h3_cuda_vision_sp=False,
     h3_cuda_vae_encoder_parallel=False,h3_cuda_audio_encoder_parallel=False,
     h3_cuda_audio_decoder_parallel='none')
-FLAGS.update(h3_vae_backend='legacy',h3_vae_model_path=None,h3_vae_trust_remote_code=False)
+FLAGS.update(h3_vae_backend='legacy',h3_vae_model_path=None)
 
 
 def constant(test):
@@ -76,7 +76,7 @@ class DisabledPrecision(ast.NodeTransformer):
         return self.generic_visit(node)
 
     def visit_ImportFrom(self,node):
-        return None if node.module in ('h3_parallel_config','h3_cuda_options','h3_cuda_precision','framework.vae.omni_decoder') else node
+        return None if node.module in ('h3_parallel_config','h3_cuda_options','matmul_quant','framework.vae.omni_decoder') else node
 
     def visit_BoolOp(self,node):
         self.generic_visit(node)

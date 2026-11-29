@@ -6,33 +6,23 @@ H3_REFERENCE_LIMITS = {'image': 9, 'video': 3, 'audio': 3}
 H3_REFERENCE_MAX_FILES = 12
 H3_REFERENCE_MIN_SECONDS = 2
 H3_REFERENCE_MAX_SECONDS = 15
+H3_REFERENCE_IMAGE_RESIZE_DEFAULT = "max"
 
 
 import argparse
 
+H3_VAE_BACKENDS = ("legacy", "partition", "tiles")
 H3_CUDA_PRESETS = ("none", "sage-fp8-full-parallel")
 H3_CUDA_BOOL_OPTIONS = (
-    "h3_cuda_local_input",
-    "h3_cuda_local_output",
-    "h3_cuda_precompute_conditioning",
-    "h3_cuda_vision_sp",
-    "h3_cuda_vae_encoder_parallel",
-    "h3_cuda_audio_encoder_parallel",
     "h3_cuda_conditioning_offload",
     "h3_cuda_reference_offload",
     "h3_cuda_phaa_fp8",
     "h3_cuda_phaa_direct_pack",
-    "h3_cuda_input_refiner_sp",
 )
 H3_CUDA_STARTUP_OPTIONS = H3_CUDA_BOOL_OPTIONS + (
     "h3_cuda_preset",
     "h3_cuda_dit_residency",
-    "h3_cuda_input_refiner",
-    "h3_cuda_input_refiner_attention",
-    "h3_cuda_input_refiner_ffn",
-    "h3_cuda_audio_decoder_parallel",
     "h3_cuda_refiner_ff_chunk_size",
-    "h3_features",
     "h3_cuda_adaln_mode",
     "h3_cuda_adaln_dir",
     "h3_reference_image_short_edge",
@@ -40,28 +30,18 @@ H3_CUDA_STARTUP_OPTIONS = H3_CUDA_BOOL_OPTIONS + (
     "h3_condition_overlap_timeout",
     "h3_vae_torch_compile",
 )
-H3_FEATURE_BOOL_FIELDS = (
-    "local_input",
-    "local_output",
-    "precompute_conditioning",
-    "vision_sp",
-    "vae_encoder_parallel",
-    "audio_encoder_parallel",
-    "input_refiner_sp",
-    "conditioning_offload",
-    "reference_offload",
-)
-H3_FEATURE_VALUE_FIELDS = (
-    "dit_residency",
-    "input_refiner_attention",
-    "input_refiner_ffn",
-    "audio_decoder_parallel",
-    "refiner_ff_chunk_size",
-)
-H3_FEATURE_ALIASES = {
+H3_OPTION_ALIASES = {
     "h3_" + name: "h3_cuda_" + name
-    for name in H3_FEATURE_BOOL_FIELDS + H3_FEATURE_VALUE_FIELDS
+    for name in ("conditioning_offload", "reference_offload", "dit_residency",
+                 "refiner_ff_chunk_size")
 }
+H3_RETIRED_OPTIONS = ("h3_features", "h3_cuda_precision") + tuple(
+    prefix + name for prefix in ("h3_", "h3_cuda_")
+    for name in ("local_input", "local_output", "precompute_conditioning", "vision_sp",
+                 "vae_encoder_parallel", "audio_encoder_parallel", "audio_decoder_parallel",
+                 "input_refiner_sp", "input_refiner", "input_refiner_attention", "input_refiner_ffn")
+)
+
 H3_NPU_FUSION_FEATURES = (
     "swiglu",
     "gate_residual",
@@ -90,12 +70,18 @@ def parse_args(namespace=None, mode="infer", *, bootstrap_environment=True, argv
 
     add_h3_aliases(parser)
     args = parser.parse_args(args=argv, namespace=namespace)
+    if args.model != "MiniMax-H3" and args.atten is None:
+        args.atten = "none"
+    if args.model != "MiniMax-H3" and args.matmul_quant is None:
+        args.matmul_quant = "none"
     from x_diffusers.adaptor.validation import (
-        resolve_h3_npu_features as resolve_h3_features,
+        resolve_h3_npu_features,
+        h3_reference_image_resize_mode,
     )
 
     try:
-        resolve_h3_features(args)
+        resolve_h3_npu_features(args)
+        args.h3_reference_image_resize_mode = h3_reference_image_resize_mode(args)
     except ValueError as error:
         parser.error(str(error))
     if bootstrap_environment:
@@ -310,23 +296,11 @@ def add_minimax_h3_args(parser: argparse.ArgumentParser):
     group = parser.add_argument_group(title="MiniMax-H3 args")
     add_h3_npu_arguments(group)
     group.add_argument(
-        "--h3_cuda_precision",
-        choices=["auto", "none", "fp8-bf16", "fp8-sage"],
-        default="auto",
-        help="CUDA H3 Base defaults to FP8 Linear/BF16 attention and communication; fp8-sage selects CUDA recipe 2 (visual quality review pending). Auto preserves NPU, other models and explicit legacy recipes. Use none for the legacy CUDA path.",
-    )
-    group.add_argument(
         "--h3_cuda_linear_tp",
         type=int,
         choices=(1, 2),
         default=1,
         help="Experimental CUDA H3: TP2 linear projections with unchanged SP8 attention; BF16 pair communication",
-    )
-    group.add_argument(
-        "--h3_cuda_local_output",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Experimental CUDA FP8 SP8 memory option: project each sequence shard before gathering FP32 predictions. Default keeps the original full-hidden gather. TP+CP already uses local output.",
     )
     group.add_argument(
         "--h3_cuda_conditioning_offload",
@@ -339,42 +313,6 @@ def add_minimax_h3_args(parser: argparse.ArgumentParser):
         type=int,
         default=0,
         help="Experimental CUDA FP8 Ref2VA input-refiner FFN token chunk size (128..32768, multiple of 128). Zero preserves the original FFN; 8192 bounds temporaries without changing attention or weights.",
-    )
-    group.add_argument(
-        "--h3_cuda_input_refiner",
-        choices=["none", "cudnn-sp", "cudnn-sp-fp8"],
-        default=None,
-        help="Experimental CUDA FP8 Ref2VA SP8 input Token Refiner: BF16 cuDNN attention and Ulysses; optional FP8 FFN. Default preserves the replicated original refiner. Does not alter main DiT attention or communication.",
-    )
-    group.add_argument(
-        "--h3_cuda_precompute_conditioning",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Experimental CUDA FP8 Ref2VA SP8: reuse context projection and Token Refiner output within one managed request; release before VAE and on errors. Default off, no cross-request cache.",
-    )
-    group.add_argument(
-        "--h3_cuda_vision_sp",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Experimental CUDA Ref2VA SP8 BF16 Qwen3-VL visual blocks; preserves image boundaries and DeepStack outputs. Default off.",
-    )
-    group.add_argument(
-        "--h3_cuda_vae_encoder_parallel",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Experimental CUDA Ref2VA SP8 native spatial encoder tile distribution. Default off; encoder weights staged per encode call.",
-    )
-    group.add_argument(
-        "--h3_cuda_audio_encoder_parallel",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Experimental CUDA Ref2VA SP8 FP32 audio convolution partition with full native causal projection. Default off.",
-    )
-    group.add_argument(
-        "--h3_cuda_audio_decoder_parallel",
-        choices=("none", "long"),
-        default=None,
-        help="Experimental CUDA Ref2VA SP8 FP32 audio decode: long enables validated 10/15 second latent shapes; other shapes retain original decode.",
     )
     group.add_argument(
         "--h3_cuda_reference_offload",
@@ -416,7 +354,7 @@ def add_minimax_h3_args(parser: argparse.ArgumentParser):
         "--h3_reference_image_short_edge",
         type=int,
         default=None,
-        help="Ref2VA Base image short edge: 32..2048, multiple of 32; default preserves 2048",
+        help="Ref2VA Base fixed image short edge: 32..2048, multiple of 32; overrides default max sizing",
     )
     from x_diffusers.framework.h3_config import REFERENCE_RESIZE_MODES
 
@@ -424,7 +362,7 @@ def add_minimax_h3_args(parser: argparse.ArgumentParser):
         "--h3_reference_image_resize_mode",
         choices=REFERENCE_RESIZE_MODES,
         default=None,
-        help="Ref2VA Base image sizing: fixed 2048, short-edge cap, or output-area cap",
+        help="Ref2VA Base image sizing: diffusers, max (default; short edge capped at 2048), or match; fixed short edge takes precedence when mode is unset",
     )
     group.add_argument(
         "--audio_save_path",
@@ -475,7 +413,7 @@ def add_abilities_args(parser: argparse.ArgumentParser):
         type=str,
         default="none",
         choices=["none", "decoder", "encoder", "encoder_and_decoder"],
-        help="Non-H3 Light VAE target: none/decoder/encoder/encoder_and_decoder. MiniMax-H3 uses --h3_vae_backend lightning instead.",
+        help="Non-H3 Light VAE target: none/decoder/encoder/encoder_and_decoder. MiniMax-H3 uses --h3_vae_backend partition instead.",
     )
     group.add_argument(
         "--vae_output_dir",
@@ -485,25 +423,20 @@ def add_abilities_args(parser: argparse.ArgumentParser):
     )
     group.add_argument(
         "--h3_vae_backend",
-        choices=["legacy", "lightning", "native-stream"],
+        choices=H3_VAE_BACKENDS,
         default=None,
-        help="H3 decode backend: recommended CUDA FP8 profiles default to native-stream; other offline paths default to legacy. Explicit selection overrides the recipe.",
+        help="H3 VAE decode: legacy keeps the existing path; partition splits the canvas across ranks; tiles dispatches the VAE's existing tiles with streaming output. Recommended CUDA FP8 profiles default to tiles; other offline paths default to legacy.",
     )
     group.add_argument(
         "--h3_vae_torch_compile",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Opt-in Torch Compiler for the CUDA native-stream H3 VAE decoder tile subgraph; default off and CUDA-only.",
+        help="Opt-in Torch Compiler for the CUDA tiles H3 VAE decoder tile subgraph; default off and CUDA-only.",
     )
     group.add_argument(
         "--h3_vae_model_path",
         default=None,
-        help="Native MiniMax-H3 video_vae directory for the native-stream decoder.",
-    )
-    group.add_argument(
-        "--h3_vae_trust_remote_code",
-        action="store_true",
-        help="Trust Python code in the selected native H3 VAE checkpoint.",
+        help="Optional Diffusers VAE component source override; otherwise use the main model's component index.",
     )
     group.add_argument(
         "--vae_pad_mode",
@@ -620,6 +553,7 @@ def add_abilities_args(parser: argparse.ArgumentParser):
         "--atten",
         choices=[
             "none",
+            "cudnn",
             "sage",
             "laser",
             "vc",
@@ -628,8 +562,8 @@ def add_abilities_args(parser: argparse.ArgumentParser):
             "mxfp4",
             "sparge",
         ],
-        default="none",
-        help="Attention type: none (base), sage (A8W8), laser, vc (Ascend ExpCast), rainfusion, sparse, mxfp4, sparge",
+        default=None,
+        help="Attention policy: none (base), cudnn (CUDA dense), sage, laser, vc, rainfusion, sparse, mxfp4, sparge. Omitted uses the model recipe.",
     )
     group.add_argument(
         "--rainfusion_ratio",
@@ -652,9 +586,9 @@ def add_abilities_args(parser: argparse.ArgumentParser):
     )
     group.add_argument(
         "--matmul_quant",
-        choices=["none", "int8", "int4", "mxfp4"],
-        default="none",
-        help="Matmul quantization type: int8, int4, or mxfp4",
+        choices=["none", "fp8", "int8", "int4", "mxfp4"],
+        default=None,
+        help="Model Linear quantization policy; omitted uses the model recipe. CUDA H3 FP8 includes main DiT projections and input-refiner FFN. Model rules preserve sensitive layers.",
     )
     group.add_argument(
         "--conv3d_w8a8",
@@ -847,15 +781,9 @@ def add_h3_cuda_arguments(parser, *, service=False):
     )
     group.add_argument(
         "--h3_cuda_dit_residency",
-        choices=("inherit", "resident", "conditioning", "reference"),
+        choices=("resident", "conditioning", "reference"),
         default=None,
-        help="DiT placement during conditioning; resident retains all blocks on GPU",
-    )
-    group.add_argument(
-        "--h3_cuda_local_input",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Project only local SP video/audio rows; independent of SAP output",
+        help="H3 Base DiT placement (default: resident). conditioning/reference explicitly stage weights on CPU; independent weight managers retain ownership.",
     )
     group.add_argument(
         "--h3_cuda_phaa_fp8",
@@ -869,36 +797,15 @@ def add_h3_cuda_arguments(parser, *, service=False):
         default=None,
         help="Read mixed QKV strides directly, avoiding BF16 contiguous copies",
     )
-    group.add_argument(
-        "--h3_cuda_input_refiner_sp",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-    )
-    group.add_argument(
-        "--h3_cuda_input_refiner_attention", choices=("legacy", "cudnn"), default=None
-    )
-    group.add_argument(
-        "--h3_cuda_input_refiner_ffn", choices=("bf16", "fp8"), default=None
-    )
     if service:
         for name in H3_CUDA_BOOL_OPTIONS:
             if name not in (
-                "h3_cuda_local_input",
                 "h3_cuda_phaa_fp8",
                 "h3_cuda_phaa_direct_pack",
-                "h3_cuda_input_refiner_sp",
             ):
                 group.add_argument(
                     "--" + name, action=argparse.BooleanOptionalAction, default=None
                 )
-        group.add_argument(
-            "--h3_cuda_input_refiner",
-            choices=("none", "cudnn-sp", "cudnn-sp-fp8"),
-            default=None,
-        )
-        group.add_argument(
-            "--h3_cuda_audio_decoder_parallel", choices=("none", "long"), default=None
-        )
         group.add_argument("--h3_cuda_refiner_ff_chunk_size", type=int, default=None)
     return parser
 
@@ -918,14 +825,7 @@ def add_h3_aliases(parser):
             default=argparse.SUPPRESS,
             help="Seconds to join reference encoding/CPU collectives (default600); not a DiT or whole-request timeout",
         )
-    if "--h3_features" not in parser._option_string_actions:
-        parser.add_argument(
-            "--h3_features",
-            choices=("none", "full-parallel"),
-            default=None,
-            help="Portable H3 T2VA/FL2VA/Ref2VA scheduling; preserves operator precision",
-        )
-    for public, legacy in H3_FEATURE_ALIASES.items():
+    for public, legacy in H3_OPTION_ALIASES.items():
         for prefix in ("--", "--no-"):
             old, new = (prefix + legacy, prefix + public)
             action = parser._option_string_actions.get(old)

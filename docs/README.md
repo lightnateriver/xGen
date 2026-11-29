@@ -4,11 +4,13 @@
 
 安装和资产准备集中在模型文档，运行命令集中在视频、图像和在线指南；设备差异与开关分开说明。源码目录按模型组织，文档按使用任务和职责组织。
 
+当前推荐的 MiniMax-H3 视频启动脚本为 [`infer_minimax_h3_ref2va_cuda5090.sh`](../example/diffusers/scripts/infer_minimax_h3_ref2va_cuda5090.sh)（RTX 5090）和 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)（NPU B3）。两者当前使用八卡 Ref2VA 配置；参数、素材和配套 JSON 见[推荐脚本说明](H3-VIDEO-QUICKSTART.md#hardware-profiles)。
+
 | 需要做什么 | 文档 |
 |---|---|
 | 理解分层职责、组件归属和开发检查 | [架构](ARCHITECTURE.md) |
 | 配置环境、下载模型、准备 AdaLN 和 Refiner | [模型与资产](H3-MODELS.md) |
-| 文字、首尾帧、多媒体参考生成视频，或开启 2K | [视频生成](H3-VIDEO-QUICKSTART.md) |
+| 文字、首尾帧、多媒体参考视频、5090/B3 配置与 2K | [视频生成](H3-VIDEO-QUICKSTART.md) |
 | 文生图和参考图编辑 | [H3-Image](H3-IMAGE.md) |
 | CUDA 默认方案、依赖和精度回退 | [CUDA](H3-CUDA.md) |
 | NPU 默认方案、VC 与融合算子安装 | [NPU](H3-NPU-DEFAULT.md) |

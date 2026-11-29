@@ -20,14 +20,14 @@ def test_npu_service_defaults_are_unchanged():
         exec(compile(ast.Module(body=[assignment,override],type_ignores=[]),'<service-defaults>','exec'),namespace)
         result=namespace['DEFAULT_MINIMAX_H3_CONFIG']
         if backend=='npu':assert result==original
-        else:assert result['phaa_num']==2 and result['matmul_quant']=='none' and result['h3_cuda_precision']=='auto'
+        else:assert result['phaa_num']==2 and result['matmul_quant'] is None
 
 
-@pytest.mark.parametrize('profile,preset',[('none','fast'),('fp8-bf16','veryfast'),('fp8-sage','veryfast')])
+@pytest.mark.parametrize('profile,preset',[('none','fast'),('fp8','veryfast')])
 def test_service_encoding_uses_selected_profile_only(profile,preset):
     service=object.__new__(video_server.VideoGenerationService)
     process=Mock(returncode=0)
-    args=SimpleNamespace(h3_cuda_precision=profile,save_fps=24)
+    args=SimpleNamespace(matmul_quant=profile,save_fps=24)
     with patch.object(video_server.subprocess,'Popen',return_value=process) as launch:
         service._save_mmh3_video_ffmpeg([np.zeros((2,2,3),dtype=np.uint8)],None,'unused.mp4',args)
     command=launch.call_args.args[0]
@@ -35,27 +35,31 @@ def test_service_encoding_uses_selected_profile_only(profile,preset):
     assert command[command.index('-crf')+1]=='10'
 
 
-@pytest.mark.parametrize('profile',('fp8-bf16','fp8-sage'))
+@pytest.mark.parametrize('profile',('fp8',))
 def test_http_cached_worker_rejects_precision_change_before_loading(profile):
     manager=video_server.VideoInferenceManager()
     manager.pipe=object()
-    manager._h3_cuda_precision_key=profile
-    args=SimpleNamespace(h3_cuda_precision='none')
+    manager._h3_matmul_quant_key=profile
+    args=SimpleNamespace(matmul_quant='none')
     with patch.object(video_server,'device_type',return_value='cuda'):
         with pytest.raises(ValueError,match='Restart the service'):
             manager.initialize_pipe(args)
 
 
-@pytest.mark.parametrize('config_name,profile',[
-    ('h3_cuda_base.example.json','fp8-bf16'),('h3_cuda_sage.example.json','fp8-sage'),
+@pytest.mark.parametrize('config_name,profile,attention',[
+    ('h3_cuda_base.example.json','fp8','sage'),('h3_cuda_sage.example.json','fp8','sage'),
+    ('h3_cuda_bf16.example.json','fp8','cudnn'),
 ])
-def test_http_uses_startup_precision_and_ignores_request_override(config_name,profile):
+def test_http_uses_startup_precision_and_ignores_request_override(config_name,profile,attention):
     config=Path(video_server.__file__).resolve().parents[2]/'example/diffusers/configs'/config_name
     with patch.object(video_server.VideoGenerationService,'_setup_signal_handlers'):
         service=video_server.VideoGenerationService(str(config))
     args=service._build_args(dict(prompt='route contract',task_type='t2va',duration=5,
-                                 h3_cuda_precision='none'),save_path='unused.mp4')
-    assert args.h3_cuda_precision==profile and args.sp==args.text_encoder_tp==8
+                                 matmul_quant='none',atten='none'),save_path='unused.mp4')
+    from x_diffusers.adaptor.validation import resolve_h3_quantization
+    resolve_h3_quantization(args,'cuda')
+    assert args.atten==attention
+    assert args.matmul_quant==profile and args.sp==args.text_encoder_tp==8
 
 
 def test_http_parallel_layout_is_startup_only():
@@ -68,21 +72,19 @@ def test_http_parallel_layout_is_startup_only():
     assert (args.h3_parallel_mode,args.h3_dit_tp,args.h3_tp_comm,args.h3_cp_comm,args.sp)==('tp_cp',2,'bf16','fp8',4)
 
 
-def test_http_preset_false_survives_serialization_and_request_cannot_enable_it():
+def test_http_operator_choice_survives_serialization_and_request_cannot_override_it():
     import os
     from x_diffusers.adaptor.validation import resolve_h3_options as resolve_options
     config=Path(video_server.__file__).resolve().parents[2]/'example/diffusers/configs/h3_cuda_sage.example.json'
     with patch.object(video_server.VideoGenerationService,'_setup_signal_handlers'):
         service=video_server.VideoGenerationService(str(config))
-    service.default_config.update(task_type='ref2va',h3_cuda_preset='sage-fp8-full-parallel',
-        h3_cuda_local_input=False,h3_cuda_precompute_conditioning=False)
+    service.default_config.update(task_type='ref2va',h3_cuda_preset='sage-fp8-full-parallel')
     before=dict(os.environ)
-    args=service._build_args(dict(prompt='startup override',task_type='ref2va',duration=5,
-        h3_cuda_local_input=True,h3_cuda_precompute_conditioning=True),save_path='unused.mp4')
-    assert dict(os.environ)==before, 'Request parsing changed live communication environment'
+    args=service._build_args(dict(prompt='startup override',task_type='ref2va',duration=5),save_path='unused.mp4')
+    assert dict(os.environ)==before
     resolve_options(args,'cuda')
-    assert not args.h3_cuda_local_input and not args.h3_cuda_precompute_conditioning
-    assert args.h3_cuda_local_output and args.h3_cuda_dit_residency=='resident'
+    assert not hasattr(args,'h3_cuda_input_refiner_ffn')
+    assert not hasattr(args,'h3_features')
 
 
 def test_public_cuda5090_ref2va_config_builds_independent_requests(tmp_path):
@@ -168,7 +170,7 @@ def test_http_inference_manages_condition_scope_and_next_request_recomputes(enab
     manager._mmh3_patch_denoiser=Mock(return_value=(False,None))
     manager._mmh3_switch_adaln_cache=Mock()
     manager._mmh3_cleanup=Mock()
-    args=SimpleNamespace(h3_refiner=False,h3_cuda_precompute_conditioning=enabled,
+    args=SimpleNamespace(h3_refiner=False,
         task_type='ref2va',num_inference_steps=3,frames=5,width=32,height=32,enable_audio=True)
     with patch.object(video_server,'base_temporal_padding',return_value=nullcontext()),torch.no_grad():
         if failed:

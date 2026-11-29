@@ -1,4 +1,4 @@
-"""CUDA-only, default-off Torch Compiler contract for the native H3 VAE."""
+"""CUDA-only, default-off Torch Compiler contract for the tiles H3 VAE."""
 
 from types import SimpleNamespace
 
@@ -12,7 +12,7 @@ from x_diffusers.adaptor import validation as h3_vae_compile
 import x_diffusers.framework.vae.minimax_h3 as _vae_compiler
 
 def args(**overrides):
-    values = dict(h3_vae_torch_compile=False, model="MiniMax-H3", h3_vae_backend="native-stream")
+    values = dict(h3_vae_torch_compile=False, model="MiniMax-H3", h3_vae_backend="tiles")
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -27,8 +27,8 @@ def test_compiler_rejects_non_cuda(backend):
         h3_vae_compile.validate_h3_vae_compile(args(h3_vae_torch_compile=True), backend)
 
 
-def test_compiler_requires_native_stream():
-    with pytest.raises(ValueError, match="native-stream"):
+def test_compiler_requires_tiles():
+    with pytest.raises(ValueError, match="tiles"):
         h3_vae_compile.validate_h3_vae_compile(args(h3_vae_torch_compile=True, h3_vae_backend="legacy"), "cuda")
 
 

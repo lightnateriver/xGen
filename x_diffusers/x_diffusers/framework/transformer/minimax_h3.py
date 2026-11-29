@@ -241,7 +241,18 @@ def _h3_enabled(model, feature):
 
 @contextmanager
 def h3_inference_context(self):
-    """Bound text reuse and diagnostics to one complete inference request."""
+    """Keep component caches and diagnostics inside the existing request lifetime."""
+    if getattr(self, "_h3_rope_table_enabled", False) is True:
+        with request_rope_table(self), _h3_fusion_context(self):
+            yield
+    else:
+        with _h3_fusion_context(self):
+            yield
+
+
+@contextmanager
+def _h3_fusion_context(self):
+    """Bound NPU text reuse and diagnostics to one complete inference request."""
     lock = getattr(self, "_h3_request_lock", None)
     if lock is None:
         yield
@@ -583,6 +594,7 @@ from contextvars import ContextVar
 
 
 _CURRENT = ContextVar('h3_request_conditioning', default=None)
+_ROPE_TABLE = ContextVar('h3_request_rope_table', default=None)
 
 
 def _version(value):
@@ -723,9 +735,9 @@ def prepare_local(model, video, audio, text, positions, text_indices, video_indi
     shared = getattr(model, '_h3_shared_sequence_exchange', None)
     if shared is not None:
         shared.set_tokens(len(positions))
-        rotary = model.rope(positions)
+        rotary = _compute_rope(model, positions)
     else:
-        rotary = model.rope(span.slice_padded(positions))
+        rotary = _compute_rope(model, span.slice_padded(positions))
     return hidden, rotary, span
 
 
@@ -1344,6 +1356,7 @@ def prepare_transformer(pipe, options: H3ExecutionOptions, device):
     # These fusions preserve the ordinary BF16/FP8 Linear interfaces. Packed FP4 FFN fusions do not.
 
     install_dit_fusions(model, options.dit_fusions)
+    _install_extended_dit_fusions(model, options, device)
     resident = len(model.transformer_blocks)
     expected_blocks = model.config.num_layers if config is not None else 50
     if resident != expected_blocks or resident < 1:
@@ -1753,6 +1766,70 @@ def install_dit_fusions(transformer, enabled):
             ff._h3_fused_ff_amax = True
             ff.forward = MethodType(fused_h3_ff_forward, ff)
         logger.info("Experimental CUDA H3 SwiGLU with activation amax enabled")
+
+
+def _extended_dit_block(self, hidden_states, temb, adaln_indices, rotary_emb, attention_mask=None):
+    if torch.is_grad_enabled():
+        return self._h3_previous_affine(hidden_states, temb, adaln_indices, rotary_emb, attention_mask)
+    from x_base.operator.h3_indexed_affine import _apply
+    from x_base.operator.h3_norm_adaln import rms_adaln
+    shift_attn, scale_attn, gate_attn, shift_ff, scale_ff, gate_ff = self.adaln_proj(temb)
+    first = rms_adaln(hidden_states, self.norm1, shift_attn, scale_attn, adaln_indices)
+    if first is None:
+        normed = _apply(self.norm1(hidden_states), scale_attn, shift_attn, adaln_indices, modulation=True)
+    else:
+        normed = first[1]
+    attention = self.attn(normed, rotary_emb, attention_mask)
+    second = rms_adaln(
+        hidden_states, self.norm2, shift_ff, scale_ff, adaln_indices, branch=attention, gate=gate_attn,
+    )
+    if second is None:
+        residual = _apply(attention, gate_attn, hidden_states, adaln_indices, modulation=False)
+        normed = _apply(self.norm2(residual), scale_ff, shift_ff, adaln_indices, modulation=True)
+    else:
+        residual, normed = second
+    return _apply(self.ff(normed), gate_ff, residual, adaln_indices, modulation=False)
+
+
+def _value_first_swiglu(self, hidden_states):
+    if torch.is_grad_enabled():
+        return self._h3_eager_swiglu_forward(hidden_states)
+    projected = self.proj(hidden_states)
+    if (projected.is_cuda and projected.dtype == torch.bfloat16 and projected.is_contiguous() and projected.numel()
+            and projected.ndim > 0 and projected.shape[-1] % 2 == 0):
+        from x_base.operator.h3_swiglu import value_first_swiglu
+        return value_first_swiglu(projected)
+    values, gate = projected.chunk(2, dim=-1)
+    return values * self.activation(gate)
+
+
+def _install_extended_dit_fusions(model, options: H3ExecutionOptions, device):
+    """Select CUDA FP8 component implementations; no application feature switch."""
+    if (options.backend != "cuda" or options.matmul_quant != "fp8" or options.dtype != "bf16"
+            or options.h3_parallel_mode != "sp" or options.h3_refiner
+            or options.world_size != 8 or options.sp != 8
+            or options.fsdp or options.inf_vram_blocks_num
+            or not options.component_parallel):
+        return False
+    if getattr(model, "_h3_extended_dit_fusions", False):
+        return True
+    if torch.device(device).type != "cuda":
+        return False
+    capability = torch.cuda.get_device_capability(device)
+    if capability not in ((10, 3), (12, 0)):
+        logger.info("H3 CUDA DiT defaults retain native kernels on compute capability %s", capability)
+        return False
+    for block in model.transformer_blocks:
+        block._h3_previous_affine = block.forward
+        block.forward = MethodType(_extended_dit_block, block)
+        activation = block.ff.net[0]
+        if type(activation) is SwiGLU:
+            activation._h3_eager_swiglu_forward = activation.forward
+            activation.forward = MethodType(_value_first_swiglu, activation)
+    model._h3_extended_dit_fusions = True
+    model._h3_rope_table_enabled = True
+    logger.info("H3 CUDA DiT defaults: RMSNorm/AdaLN/residual, BF16 SwiGLU, request RoPE table")
+    return True
 
 
 def configure_phaa_transport(
@@ -2329,13 +2406,55 @@ def _gather_and_output(
     return MiniMaxH3TransformerOutput(sample=video_output, audio_sample=audio_output)
 
 
+@contextmanager
+def request_rope_table(model):
+    """Keep one rank-local RoPE table for the duration of a video request."""
+    previous = _ROPE_TABLE.get()
+    if previous is not None and previous["model"] is model:
+        yield
+        return
+    state = dict(model=model, positions=None, table=None, builds=0, hits=0)
+    token = _ROPE_TABLE.set(state)
+    try:
+        yield
+    finally:
+        _ROPE_TABLE.reset(token)
+        model._h3_rope_table_stats = {key: state[key] for key in ("builds", "hits")}
+        state.clear()
+        logger.info("H3 request RoPE table: %s", model._h3_rope_table_stats)
+
+
 def _compute_rope(
     self,
     position_ids: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute RoPE, with optional table cache."""
+    """Reuse the original RoPE computation for exactly matching positions."""
+    state = _ROPE_TABLE.get()
+    if state is None or state["model"] is not self or torch.is_grad_enabled():
+        return self.rope(position_ids)
+    previous = state["positions"]
+    version = _version(position_ids)
+    if previous is not None:
+        unchanged = (
+            previous is position_ids and version is not None and version == state["version"]
+        )
+        snapshot = state["snapshot"]
+        if snapshot is None and _version(previous) == state["version"]:
+            snapshot = previous
+        if unchanged or (
+            snapshot is not None and snapshot.device == position_ids.device
+            and snapshot.dtype == position_ids.dtype and torch.equal(snapshot, position_ids)
+        ):
+            state["hits"] += 1
+            return state["table"]
+    result = self.rope(position_ids)
+    state.update(
+        positions=position_ids, version=version, table=result,
+        snapshot=position_ids.clone() if version is None else None,
+        builds=state["builds"] + 1,
+    )
+    return result
 
-    return self.rope(position_ids)
 
 
 def _project_modalities(

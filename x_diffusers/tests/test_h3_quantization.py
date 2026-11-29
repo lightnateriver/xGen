@@ -74,7 +74,7 @@ def test_cuda_fp8_converts_only_existing_main_and_refiner_ffn_layers():
                  if isinstance(layer, nn.Linear) and not name.startswith("transformer_blocks.")}
     prepare = mechanism("x_diffusers/x_diffusers/framework/transformer/minimax_h3.py", "prepare_transformer",
                         create_attention_backend=Mock(), install_dit_fusions=Mock(),
-                        configure_execution_defaults=Mock(), logger=Mock())
+                        configure_execution_defaults=Mock(), _install_extended_dit_fusions=Mock(), logger=Mock())
     convert = mechanism("x_diffusers/x_diffusers/framework/transformer/minimax_h3.py", "convert_ffn")
     modules = {"x_base.operator.h3_fp8": fp8, "x_base.operator.h3_adaln_owner": owner}
     with (patch.dict(sys.modules, modules), patch.object(torch.distributed, "get_world_size", return_value=8),

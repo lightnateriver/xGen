@@ -12,6 +12,7 @@ RTX 5090 当前推荐使用 [`infer_minimax_h3_ref2va_cuda5090.sh`](../example/d
 | 组件 | 设置 |
 |---|---|
 | 主 DiT | FP8 Linear，Sage attention，SP8，50 层常驻 |
+| DiT 默认融合 | 兼容设备自动选择 RMSNorm/AdaLN/门控残差融合、BF16 SwiGLU 和请求内 RoPE 表复用 |
 | 文本 | FP8 TP8 |
 | 通信与输出 | PHAA2、同步 FP8、peer Align16、直接打包、本地输入/输出投影 |
 | 条件 | 请求内复用，Token Refiner SP/cuDNN/FP8 FFN，视觉/VAE/音频组件并行 |
@@ -20,6 +21,19 @@ RTX 5090 当前推荐使用 [`infer_minimax_h3_ref2va_cuda5090.sh`](../example/d
 | 音频 VAE | FP32 加载、输入和计算，不随 DiT 量化降低精度 |
 
 使用匹配的 PyTorch CUDA、Triton、SageAttention、H3 Diffusers 与 Transformers；环境检查见 [模型文档](H3-MODELS.md#environment-cuda)。完整命令只在 [视频](H3-VIDEO-QUICKSTART.md) 和 [在线](H3-ONLINE.md) 维护。
+
+<a id="dit-fusions"></a>
+## DiT 组件默认实现
+
+主 Transformer 根据 `matmul_quant=fp8`、CUDA BF16、原生 SP8/world8、Base 工作流和实际设备能力选择以下实现。当前针对 SM103/SM120（包含 RTX 5090）启用，不依赖 `atten` 的具体选择，也不要求额外的融合预设或开关。
+
+- RMSNorm、AdaLN 调制和注意力门控残差在兼容布局上合并计算，保留中间 BF16 舍入。Norm 的类型、shape、dtype、设备或前向钩子不兼容时使用已有计算；回退复用本次 AdaLN 结果，不重复执行 rank-owner 广播。
+- 主 FFN 使用 value-first 布局的 BF16 SwiGLU；既有 NVFP4 gate-first 和 amax 路径保留。梯度计算及不兼容输入继续使用原运算。
+- 每个 rank 在一次请求中复用位置一致的 RoPE 表。位置内容、shape 或 dtype 变化时重新计算；普通张量的就地修改和无版本计数的 inference-mode 张量都会检查。嵌套模型上下文相互隔离，请求结束或异常时释放缓存。
+
+x_base 提供融合算子，framework 负责模型绑定与选择；缓存通过 Transformer 已有的 `inference_context` 管理，adaptor 沿用原上下文入口。`h3_cuda_dit_fusions` 不作为 CLI/JSON 参数保留，旧配置会报错。NPU、`matmul_quant=none`、2K Refiner、TP/CP、FSDP/infinite-vram 和不支持的设备沿用其现有路径。
+
+启动日志记录 `H3 CUDA DiT defaults`，请求日志记录 RoPE 的 `builds`/`hits`。历史提交的测速结果不作为当前版本的性能结论；CPU 检查覆盖自动选择、原运算回退和缓存生命周期，Triton 数值、整网质量与性能仍须在目标 CUDA 设备验证。
 
 <a id="precision"></a>
 ## 精度选择

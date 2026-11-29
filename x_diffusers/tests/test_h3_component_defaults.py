@@ -47,6 +47,54 @@ def hardware_profile_args(filename, request=None):
 
 
 class ComponentDefaultTests(unittest.TestCase):
+    def test_cuda_dit_defaults_are_automatic_idempotent_and_independent_of_attention(self):
+        class SwiGLU:
+            def forward(self, value):
+                return value
+        capability = Mock(return_value=(12, 0))
+        fused_block, fused_activation = (lambda *a: None), (lambda *a: None)
+        call = mechanism("transformer/minimax_h3.py", "_install_extended_dit_fusions",
+                         torch=SimpleNamespace(device=lambda value: SimpleNamespace(type=value.split(":")[0]),
+                                               cuda=SimpleNamespace(get_device_capability=capability)),
+                         SwiGLU=SwiGLU, MethodType=MethodType, _extended_dit_block=fused_block,
+                         _value_first_swiglu=fused_activation)
+        for attention in ("none", "cudnn", "sage"):
+            activation = SwiGLU()
+            block = SimpleNamespace(forward=Mock(), ff=SimpleNamespace(net=[activation]))
+            previous_block, previous_activation = block.forward, activation.forward
+            model = SimpleNamespace(transformer_blocks=[block])
+            options = H3ExecutionOptions(backend="cuda", matmul_quant="fp8", atten=attention, sp=8, world_size=8)
+            self.assertTrue(call(model, options, "cuda:0"))
+            self.assertIs(block._h3_previous_affine, previous_block)
+            self.assertEqual(activation._h3_eager_swiglu_forward, previous_activation)
+            self.assertIs(block.forward.__func__, fused_block)
+            self.assertIs(activation.forward.__func__, fused_activation)
+            installed = block.forward
+            self.assertTrue(call(model, options, "cuda:0"))
+            self.assertIs(block.forward, installed)
+            self.assertTrue(model._h3_rope_table_enabled)
+        self.assertEqual(capability.call_count, 3)
+
+    def test_cuda_dit_defaults_keep_npu_and_unsupported_layouts_on_existing_paths(self):
+        capability = Mock(return_value=(9, 0))
+        call = mechanism("transformer/minimax_h3.py", "_install_extended_dit_fusions",
+                         torch=SimpleNamespace(device=lambda value: SimpleNamespace(type=value.split(":")[0]),
+                                               cuda=SimpleNamespace(get_device_capability=capability)))
+        base = H3ExecutionOptions(backend="cuda", matmul_quant="fp8", sp=8, world_size=8)
+        for changes in ({"backend": "npu", "matmul_quant": "int8"}, {"matmul_quant": "none"},
+                        {"dtype": "fp16"}, {"h3_refiner": True}, {"fsdp": "transformer"},
+                        {"inf_vram_blocks_num": 1}, {"sp": 1, "world_size": 1},
+                        {"sp": 4, "world_size": 4}, {"h3_parallel_mode": "tp_cp"},
+                        {"h3_parallel_mode": "tp_cp_shared"}, {"h3_parallel_mode": "tp_sp"}):
+            model = SimpleNamespace()
+            self.assertFalse(call(model, replace(base, **changes), "cuda:0"))
+            self.assertFalse(hasattr(model, "_h3_rope_table_enabled"))
+        capability.assert_not_called()
+        self.assertFalse(call(SimpleNamespace(), base, "cpu"))
+        capability.assert_not_called()
+        self.assertFalse(call(SimpleNamespace(), base, "cuda:0"))
+        capability.assert_called_once_with("cuda:0")
+
     def test_http_requests_cannot_override_startup_quantization(self):
         for filename, requested, expected in (("h3_cuda5090_ref2va.example.json", "none", "fp8"),
                                                ("h3_npu_b3_ref2va.example.json", "fp8", "int8")):

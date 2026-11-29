@@ -19,6 +19,8 @@ RTX 5090 32G 与 NPU B3 64G 的成对 Ref2VA 脚本、服务 JSON 和参数对�
 
 本地投影、请求内条件复用、输入 Token Refiner SP、视觉 SP、视频 VAE 编码并行和音频编解码并行由各组件自动管理，不再提供聚合预设或对应单项开关。CLI、JSON 和程序调用会拒绝已删除的选项，避免静默忽略旧配置。
 
+兼容 CUDA FP8 原生 SP8 的主 Transformer 还会自动选择 RMSNorm/AdaLN/门控残差融合、BF16 SwiGLU 和请求内 RoPE 表复用，设备与布局限制见 [CUDA 组件默认实现](H3-CUDA.md#dit-fusions)。旧分支的 `h3_cuda_dit_fusions` 开关不再保留；这些实现从 `matmul_quant` 和组件兼容条件推导，不增加 CLI、JSON 或环境变量开关。
+
 默认组件 SP 使用已建立的 SP2/4/8 或实验布局中的共享组件组，要求 BF16 模型接口。单卡、DP 布局、其他数据类型、FSDP/infinite-vram 管理时保留原组件路径。视觉和 Token Refiner 还检查头数可整除；VAE 保留原 tile 网格、拼接和卷积 halo，仅对支持的输入形状分派任务。缓存只存在于单次请求，结束或异常后释放。
 
 | 归属 | 默认行为 | 保留的用户配置 |

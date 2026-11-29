@@ -41,6 +41,7 @@ mkdir -p outputs
 | 运行后端与通信 | CUDA、NCCL | NPU、HCCL |
 | 模型接口 | BF16 | BF16 |
 | DiT 线性层 / attention | `matmul_quant=fp8` / `atten=sage` | `matmul_quant=int8` / `atten=vc` |
+| 主 DiT 组件实现 | 兼容时自动融合 Norm/AdaLN/残差、BF16 SwiGLU，并复用请求内 RoPE 表 | 原有 Ascend 融合与回退规则 |
 | 输入 Token Refiner | Sage 策略映射到 cuDNN，FFN 跟随 FP8 量化方案 | attention 经 VC 管理器，整个模块保留 BF16 |
 | FFN 分块 | 默认 0，按需显式设置 | 默认 0，不注入 2048 |
 | DiT SP / 文本 TP / PHAA | 8 / 8 / 2 | 8 / 8 / 2 |

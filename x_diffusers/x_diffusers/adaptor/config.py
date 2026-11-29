@@ -39,7 +39,7 @@ H3_RETIRED_OPTIONS = ("h3_features", "h3_cuda_precision") + tuple(
     prefix + name for prefix in ("h3_", "h3_cuda_")
     for name in ("local_input", "local_output", "precompute_conditioning", "vision_sp",
                  "vae_encoder_parallel", "audio_encoder_parallel", "audio_decoder_parallel",
-                 "input_refiner_sp", "input_refiner", "input_refiner_attention", "input_refiner_ffn")
+                 "input_refiner_sp", "input_refiner", "input_refiner_attention", "input_refiner_ffn", "dit_fusions")
 )
 
 H3_NPU_FUSION_FEATURES = (

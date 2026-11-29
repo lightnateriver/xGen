@@ -6,6 +6,7 @@
 
 | 版本 | 主要能力 |
 |---|---|
+| v0.7.1（当前分支） | 统一 `atten` / `matmul_quant`、5090/B3 推荐脚本、Diffusers VAE 组件加载；兼容 CUDA FP8 路径的 DiT 融合和请求内 RoPE 复用由组件默认管理 |
 | v0.6 | 独立 H3-Image 生成/编辑；NPU 文本 W8A8、VC 与 Ascend 融合；Ref2VA 图片缩放选择；CUDA tiles 可选 VAE 编译 |
 | v0.5 | CUDA/NPU 共用组件调度、组件默认并行与 tiles；继续保留各自精度和后端约束 |
 | v0.4 | CUDA H3 组件并行与全并行预设；MaaS V2、首尾帧、多媒体校验与输出发布 |
@@ -21,6 +22,7 @@
 4. **视频 VAE**：三个后端共用 Diffusers 组件加载，tiles 复用 `pipe.vae`，无需独立原生资产或授权。`h3_vae_model_path` 仅作为组件来源覆盖；更改 decoder、组件来源、表模式、精度、并行或固定模型后重启，不能在同一常驻实例内热切换。
 5. **服务协议**：普通 HTTP、旧任务接口和 MaaS V2 的状态、错误与交付字段分别遵守 [API](../server/video/MAAS-API.md)。模拟 IR/2K 不等于真实后端。
 6. **扩展能力**：TP/CP、条件重叠、编译、稀疏 attention 与 Turbo 均按 [统一配置](H3-CONFIGURATION.md) 的适用范围显式启用。
+7. **CUDA DiT 融合**：旧分支的 `h3_cuda_dit_fusions` 不再接收；融合与 RoPE 缓存由主 Transformer 根据统一量化策略、原生 SP8 和设备兼容条件选择，见 [CUDA](H3-CUDA.md#dit-fusions)。
 
 <a id="documentation"></a>
 ## 文档和开发工具

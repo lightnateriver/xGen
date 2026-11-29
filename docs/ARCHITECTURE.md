@@ -104,6 +104,8 @@ python -m pip install -r requirements-quality.txt
 python tools/check_quality.py
 ```
 
-入口运行 Ruff、语法与可独立执行的源码布局、装配顺序、批量推理/评测、工作流及 ComfyUI 测试。CPU PyTorch 环境可另运行 `python tests/test_tp_projections_cpu.py` 和 `python tests/test_distributed_failure_cpu.py`；后者使用本机两个 Gloo 进程测试成功、异常和失联退出，不加载模型。模型、参数和请求运行时测试采用正常模块导入，需要安装相应 xGen 运行环境。
+入口运行 Ruff、语法与可独立执行的源码布局、装配顺序、批量推理/评测、工作流及 ComfyUI 测试。CPU PyTorch 环境可另运行 `python tests/test_tp_projections_cpu.py` 和 `python tests/test_distributed_failure_cpu.py`；后者使用本机两个 Gloo 进程测试成功、异常和失联退出，不加载模型。安装 Diffusers 后，`python tests/test_h3_cuda_defaults_cpu.py` 使用原始 Diffusers block 验证融合回退的计算顺序、单次 AdaLN 投影及模型请求上下文中的 RoPE 缓存生命周期；它不运行 Triton 内核。
+
+CUDA 数值检查位于 `x_base/tests/test_h3_cuda_dit_fusions.py`，以 BF16 精度比较 RMSNorm/AdaLN 和两种 SwiGLU 布局，门控残差单独检查逐值一致性；没有兼容 GPU 时跳过。可在目标设备执行 `python -m pytest --import-mode=importlib --noconftest x_base/tests/test_h3_cuda_dit_fusions.py`。模型、参数和请求运行时测试需要安装相应 xGen 运行环境。
 
 这些检查不包含模型权重出图、视频/音频质量或设备性能验收。对运行行为的修改，应以一致的模型、输入顺序、seed 和配置完成对应设备验证，分别记录功能结果与质量结果。

@@ -127,6 +127,82 @@ from diffusers.modular_pipelines.modular_pipeline_utils import InputParam
 from x_diffusers.framework.h3_config import REFERENCE_RESIZE_MODES, reference_image_size
 
 
+class H3ReferenceWorkload:
+    """Measure normalized H3 inputs without encoding media or allocating accelerator tensors."""
+
+    def __init__(self):
+        self.audio_meta = None
+
+    def __call__(self, components, state):
+        """Use normalized native media; do not preprocess pixels a second time."""
+        import importlib
+        from x_diffusers.framework.h3_config import H3ReferenceFeatures
+        from diffusers.modular_pipelines.minimax_h3.encoders import MiniMaxH3Ref2VATextEncoderStep
+        from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
+            audio_latent_num_frames, video_latent_num_frames,
+        )
+
+        refs = state.get("normalized_references")
+        processor = components.processor
+        image_counts, video_counts, timestamps = [], [], []
+        visual_rows = audio_rows = largest_video = largest_audio = audio_encodes = 0
+        patch = math.prod(components.patch_size)
+        ratio = components.vae_spatial_compression_ratio
+        for ref in refs:
+            if ref.kind == "image":
+                width, height = ref.image.size
+                ip = processor.image_processor
+                resize = importlib.import_module(type(ip).__module__).smart_resize
+                qh, qw = resize(height, width, factor=ip.patch_size * ip.merge_size,
+                                min_pixels=ip.size["shortest_edge"], max_pixels=ip.size["longest_edge"])
+                image_counts.append((qh // ip.patch_size) * (qw // ip.patch_size) // ip.merge_size**2)
+                visual_rows += (height // ratio) * (width // ratio) // patch
+            elif ref.kind == "video":
+                vp = processor.video_processor
+                sampled, times = MiniMaxH3Ref2VATextEncoderStep._sample_video_condition_frames(
+                    ref.frames, components.fps, 2.0, vp.temporal_patch_size)
+                _, height, width, _ = ref.frames.shape
+                resize = importlib.import_module(type(vp).__module__).smart_resize
+                qh, qw = resize(len(sampled), height, width, temporal_factor=vp.temporal_patch_size,
+                                factor=vp.patch_size * vp.merge_size,
+                                min_pixels=vp.size["shortest_edge"], max_pixels=vp.size["longest_edge"])
+                video_counts.append((qh // vp.patch_size) * (qw // vp.patch_size) // vp.merge_size**2)
+                timestamps.append(times)
+                frames = (max(1, (ref.frames.shape[0] - components.vae_latents_per_chunk)
+                              // components.vae_frames_per_chunk) * components.vae_frames_per_chunk
+                          + components.vae_latents_per_chunk)
+                frames = min(frames, ref.frames.shape[0])
+                # The native encoder pads clips to whole temporal chunks, drops
+                # their trailing overlap, and treats one frame as an image.
+                latent_frames = (1 if frames == 1 else
+                                 (frames - 1) // components.vae_frames_per_chunk
+                                 * components.vae_latents_per_chunk + 2)
+                visual_rows += latent_frames * (height // ratio) * (width // ratio) // patch
+                largest_video = max(largest_video, frames * height * width * 3 * 4)
+            if ref.has_audio:
+                import torch
+                from diffusers import AutoencoderKLMiniMaxH3Audio
+
+                if self.audio_meta is None:
+                    with torch.device("meta"):
+                        self.audio_meta = AutoencoderKLMiniMaxH3Audio.from_config(components.audio_vae.config)
+                samples = ref.audio.shape[-1]
+                with torch.no_grad():
+                    latent = self.audio_meta.encode(torch.empty(2, 1, samples, device="meta"), return_dict=False)[0].mode()
+                audio_rows += latent.shape[0] * latent.shape[-1]
+                largest_audio = max(largest_audio, samples)
+                audio_encodes += 1
+        ids, _ = MiniMaxH3Ref2VATextEncoderStep._build_presentation(
+            components.tokenizer, state.get("prompt"), refs, image_counts, video_counts, timestamps)
+        frames, height, width = (state.get(name) for name in ("num_frames", "height", "width"))
+        output_video = (video_latent_num_frames(frames, components.vae_frames_per_chunk,
+                                               components.vae_latents_per_chunk)
+                        * (height // ratio) * (width // ratio) // patch)
+        output_audio = components.audio_channels * audio_latent_num_frames(frames)
+        return H3ReferenceFeatures(len(ids), len(ids) + visual_rows + audio_rows + output_video + output_audio,
+                                 largest_video, largest_audio, audio_encodes)
+
+
 class H3ReferenceSetupStep(MiniMaxH3Ref2VASetupStep):
     @property
     def inputs(self):
@@ -144,7 +220,11 @@ class H3ReferenceSetupStep(MiniMaxH3Ref2VASetupStep):
         block = self.get_block_state(state)
         mode = block.h3_reference_image_resize_mode
         if mode is None:
-            return super().__call__(components, state)
+            components, state = super().__call__(components, state)
+            callback = getattr(components, "_h3_reference_setup_callback", None)
+            if callback is not None:
+                callback(components, state)
+            return components, state
         if mode not in REFERENCE_RESIZE_MODES:
             raise ValueError(f"Invalid h3_reference_image_resize_mode: {mode!r}")
 
@@ -200,6 +280,9 @@ class H3ReferenceSetupStep(MiniMaxH3Ref2VASetupStep):
             for ref in refs
         ]
         self.set_block_state(state, block)
+        callback = getattr(components, "_h3_reference_setup_callback", None)
+        if callback is not None:
+            callback(components, state)
         return components, state
 
     def _normalize_reference(
@@ -280,7 +363,7 @@ import time
 logger = logging.getLogger(__name__)
 
 
-def install_conditioning_staging(pipe, device, *, defer_until_dit=False):
+def install_conditioning_staging(pipe, device, *, defer_until_dit=False, enabled=None):
     accelerator = torch.get_device_module(torch.device(device).type)
     model = pipe.transformer
     encoder = pipe.text_encoder.model
@@ -317,6 +400,9 @@ def install_conditioning_staging(pipe, device, *, defer_until_dit=False):
 
     @wraps(original)
     def forward(*values, **kwargs):
+        if enabled is not None and not enabled():
+            metrics["last"] = dict(status="resident")
+            return original(*values, **kwargs)
         event = dict(
             status="offloading", allocated_before=accelerator.memory_allocated()
         )
@@ -342,8 +428,8 @@ def install_conditioning_staging(pipe, device, *, defer_until_dit=False):
             )
             raise
         if defer_until_dit:
-            # ModularPipeline must still infer CUDA from its existing group
-            # offload hooks, so reference pixels and request noise stay on CUDA.
+            # Keep the pipeline's accelerator device contract while DiT is on
+            # CPU, so reference pixels and request noise stay on the accelerator.
             if torch.device(pipe._execution_device).type != torch.device(device).type:
                 event["status"] = "invalid_execution_device_dit_on_cpu"
                 raise RuntimeError(
@@ -744,11 +830,19 @@ def configure_request_lifecycle(pipe, options: H3ExecutionOptions, device):
     from functools import wraps
     if options.matmul_quant == "fp8":
         return  # prepare_vaes already owns FP8 decode staging and cleanup.
-    if getattr(options, "h3_cuda_conditioning_offload", False):
+    automatic = getattr(options, "h3_cuda_dit_residency", "resident") == "auto"
+    if automatic or getattr(options, "h3_cuda_conditioning_offload", False):
+        def staging_enabled():
+            selected = getattr(pipe, "_h3_request_dit_residency", None)
+            if selected not in ("resident", "reference"):
+                raise RuntimeError("Automatic H3 residency has not selected this request")
+            return selected == "reference"
+
         install_conditioning_staging(
             pipe,
             device,
-            defer_until_dit=bool(getattr(options, "h3_cuda_reference_offload", False)),
+            defer_until_dit=automatic or bool(getattr(options, "h3_cuda_reference_offload", False)),
+            enabled=staging_enabled if automatic else None,
         )
     original = pipe.vae.decode
 

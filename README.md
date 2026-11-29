@@ -42,6 +42,8 @@ bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh
 
 两份脚本及配套服务 JSON 是当前 5090/B3 的配置参考，参数对照见[推荐脚本](docs/H3-VIDEO-QUICKSTART.md#hardware-profiles)。`run_h3.sh` 保留为通用工作流启动器，旧单任务脚本保留为兼容示例。T2VA、首尾帧和 2K 的配套资产与命令见[视频指南](docs/H3-VIDEO-QUICKSTART.md)，图像入口见 [Image](docs/H3-IMAGE.md)。
 
+NPU B3 Ref2VA 使用 PHAA7 与 `h3_dit_residency=auto`，按每次输入规模选择 DiT 常驻或参考编码阶段暂存 CPU；CUDA 5090 仍为 PHAA2 / resident。NPU 分档移植自 B1 64GiB 标定，适用范围和验收限制见[自动驻留](docs/H3-CONFIGURATION.md#npu-auto-residency)。
+
 VAE 默认按主模型的 Diffusers 组件索引加载，`tiles` 复用 `pipe.vae` 做分块、并行解码和流式输出；仅替换组件时设置 `h3_vae_model_path`，用法见[统一配置](docs/H3-CONFIGURATION.md#vae)。
 
 ## 在线服务

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # MiniMax-H3 Ref2VA：8 卡 NPU B3，64G/卡，768P，Base 20 步。
+# PHAA7 + auto：小输入常驻；大输入在参考编码阶段暂存 DiT 到 CPU。
+# 阈值来自 B1 64GiB 标定；B3 容量/时延需在目标设备验收。
 # 配套服务配置：example/diffusers/configs/h3_npu_b3_ref2va.example.json。
 # 相对路径均以仓库根目录为基准；按实际部署修改模型路径、参考素材和 prompt。
 set -euo pipefail
@@ -67,8 +69,8 @@ torchrun --nproc_per_node="$N_NPUS" --master_addr "$MASTER_ADDR" --master_port "
          --rope_fused \
          --sp "$N_NPUS" \
          --text_encoder_tp "$N_NPUS" \
-         --phaa_num 2 \
-         --h3_dit_residency resident \
+         --phaa_num 7 \
+         --h3_dit_residency auto \
          --h3_vae_backend tiles \
          --vae_matmul_quant none \
          "$@"

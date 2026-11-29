@@ -1106,6 +1106,10 @@ def parallelism_ability(pipe, args):
         configure_vaes(pipe.vae, pipe.audio_vae, options, device, group_getter,
                        stage_weights=not options.h3_refiner)
         configure_request_lifecycle(pipe, options, device)
+        if options.h3_cuda_dit_residency == "auto":
+            from x_diffusers.adaptor.h3_npu_residency import install_auto_residency
+
+            install_auto_residency(pipe, options)
 
     # TP for text_encoder (Qwen3-VL) — independent of SP
     # Creates a separate ParallelManager with its own 2D mesh (dp, tp).

@@ -15,7 +15,7 @@ NPU B3 当前推荐使用 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffu
 | Base 步数与表 | 20 次实际计算，对应 21 个调度点 |
 | Linear / attention | `matmul_quant=int8` / `atten=vc`（VC ExpCast） |
 | AdaLN | BF16 表；完整权重的主块/输出 AdaLN 投影保留 BF16 |
-| 调度 | 组件默认并行、DiT 常驻，请求内条件复用 |
+| 调度 | 组件默认并行、请求内条件复用；Ref2VA 用 PHAA7 / auto，T2VA/I2VA 用 PHAA2 / resident |
 | Token Refiner | SP8、attention 经 VC 管理器，整个模块按原 INT8 排除规则保持 BF16；T2VA/I2VA/Ref2VA 均默认不分块（0） |
 | 视频 decoder | tiles，复用 Diffusers `pipe.vae`，`vae_matmul_quant=none`；Linear FP16 存储，其余参数 FP32 |
 | 音频 VAE | FP32，按条件和形状选择编码/长音频解码并行 |
@@ -23,6 +23,8 @@ NPU B3 当前推荐使用 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffu
 有图/视频时才执行视觉与 VAE 编码；有音轨时才执行音频编码。组件默认调度不自动把 DiT 改为 TP/CP，也不改变输入分辨率。
 
 模型量化统一使用 `matmul_quant`，输入 Refiner 不再单独设置 FFN 精度。B3 的 INT8 规则继续排除 Token Refiner、AdaLN、入口和输出等敏感层，VAE 量化仍由 `vae_matmul_quant` 管理。量化范围、attention 映射与旧参数迁移见[统一配置](H3-CONFIGURATION.md#input-refiner)。
+
+推荐 Ref2VA 入口的 `h3_dit_residency=auto` 根据归一化后的参考素材规模逐请求选择常驻或参考编码阶段暂存 CPU。候选阈值来自八卡 B1 64GiB 标定，B3 复用该方案，本次未做 B3 时延或整网容量验收。`auto` 只接受标定配方；具体阈值、异常处理与手动覆盖见[自动驻留](H3-CONFIGURATION.md#npu-auto-residency)。
 
 <a id="operators"></a>
 ## Ascend 融合算子安装
@@ -74,11 +76,11 @@ VC_ATTENTION_BUILD_DEVICE=0 VC_ATTENTION_BUILD_JOBS=4 \
 
 ```bash
 bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh \
-  --h3-opts none
+  --h3_dit_residency reference --h3-opts none
 ```
 
-保留原 attention 与融合时可选择 `--atten laser --h3-opts none`。原生 VAE 和组件并行分别控制，见 [统一配置](H3-CONFIGURATION.md)。
+保留原 attention 与融合时可选择 `--h3_dit_residency reference --atten laser --h3-opts none`，退出 auto 的标定配方约束。原生 VAE 和组件并行分别控制，见 [统一配置](H3-CONFIGURATION.md)。
 
-量化融合需要匹配的 INT8 投影；部分 PHAA 布局融合要求 SP4/PHAA7/56 头/D128，常用 SP8/PHAA2 使用其原布局。`laser_preprocess` 需要匹配的 MindIE Laser。`all` 是请求列表，具体 shape、后端、钩子和库决定实际执行。
+量化融合需要匹配的 INT8 投影；部分 PHAA 布局融合要求 SP4/PHAA7/56 头/D128，SP8 不满足该特定分支时沿用原布局。推荐 Ref2VA 的 PHAA7 是容量配方，不表示命中所有融合分支。`laser_preprocess` 需要匹配的 MindIE Laser。`all` 是请求列表，具体 shape、后端、钩子和库决定实际执行。
 
 检查 `[VC_ATTENTION] enabled=expcast`、`[H3_OPT] enabled=`、`summary=`、`fallback=` 确认命中及回退。NPU 2K 和 H3-Image 使用独立配方，不继承 Base 的所有默认值；可选 Spark/Veda 见 [attention 配置](H3-CONFIGURATION.md#attention)。

@@ -425,13 +425,14 @@ class ComponentDefaultTests(unittest.TestCase):
                 self.assertEqual(args.h3_opts, fusions)
                 self.assertEqual(bool(validation.validate_h3_npu_fusions(args, backend)), backend == "npu")
                 self.assertEqual(args.h3_cuda_refiner_ff_chunk_size, 0)
-                self.assertEqual(args.h3_cuda_dit_residency, "resident")
+                self.assertEqual(args.h3_cuda_dit_residency, "auto" if backend == "npu" else "resident")
+                self.assertEqual(args.phaa_num, 7 if backend == "npu" else 2)
                 self.assertEqual(args.h3_vae_backend, "tiles")
                 self.assertEqual(args.vae_matmul_quant, "none")
                 self.assertEqual(args.h3_reference_image_resize_mode, "max")
                 self.assertEqual(args.h3_vae_model_path, None)
                 built.append(args)
-        common = ("model", "task_type", "dtype", "sp", "text_encoder_tp", "phaa_num", "num_inference_steps",
+        common = ("model", "task_type", "dtype", "sp", "text_encoder_tp", "num_inference_steps",
                   "width", "height", "frames", "save_fps", "seed")
         self.assertEqual(tuple(getattr(built[0], name) for name in common),
                          tuple(getattr(built[1], name) for name in common))

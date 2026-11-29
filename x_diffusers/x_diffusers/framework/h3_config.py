@@ -9,6 +9,15 @@ H3_TURBO8_LORA_SHA256 = "9b0efe3613b43a84e30febaa43af27432ea9d0711eac7bba904b255
 
 
 @dataclass(frozen=True)
+class H3ReferenceFeatures:
+    condition_tokens: int
+    dit_tokens: int
+    largest_video_bytes: int = 0
+    largest_audio_samples: int = 0
+    audio_encodes: int = 0
+
+
+@dataclass(frozen=True)
 class H3RefinerConfig:
     weights: str
     prepared: str

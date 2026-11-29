@@ -15,6 +15,7 @@ TESTS = (
     "tests/test_runtime_boundaries.py",
     "x_diffusers/tests/test_h3_workflow_selection.py",
     "x_diffusers/tests/test_h3_component_defaults.py",
+    "x_diffusers/tests/test_h3_npu_residency.py",
     "x_diffusers/tests/test_h3_request_runtime_cpu.py",
     "x_comfyui/tests/test_nputurbo_prompt_scan.py",
 )

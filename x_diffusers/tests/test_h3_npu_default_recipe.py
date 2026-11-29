@@ -22,9 +22,9 @@ def test_default_npu_recipe_keeps_portable_features_and_tiles(task):
     validate_options(args,'npu')
     assert (args.atten,args.matmul_quant,args.vae_matmul_quant)==('vc','int8','none')
     assert args.h3_opts=='all' and validate_fusions(args,'npu')==H3_FUSION_FEATURES
-    assert (args.sp,args.text_encoder_tp,args.phaa_num,args.num_inference_steps)==(8,8,2,20)
+    assert (args.sp,args.text_encoder_tp,args.phaa_num,args.num_inference_steps)==(8,8,7 if task=='ref2va' else 2,20)
     assert not set(vars(args)).intersection(H3_RETIRED_OPTIONS)
-    assert args.h3_cuda_dit_residency=='resident'
+    assert args.h3_cuda_dit_residency==('auto' if task=='ref2va' else 'resident')
     assert not hasattr(args,'h3_cuda_input_refiner_ffn')
     assert not hasattr(args,'h3_cuda_input_refiner_attention')
     assert args.h3_cuda_refiner_ff_chunk_size==0

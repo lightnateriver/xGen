@@ -292,5 +292,53 @@ class FusionRuntimeTests(unittest.TestCase):
         self.assertFalse(model._h3_fused_ops)
 
 
+class NPUWorkloadNativeShapeTests(unittest.TestCase):
+    """Check workload metadata against native VAE temporal logic, without weights."""
+
+    def fixture(self):
+        module = load('_h3_residency_shape_fixture', ROOT / 'x_diffusers/tests/test_h3_npu_residency.py')
+        fixture = module.WorkloadTests()
+        fixture.setUp()
+        return fixture
+
+    def test_video_rows_match_native_encoder_padding_and_tail_drop(self):
+        from diffusers import AutoencoderKLMiniMaxH3
+
+        fixture = self.fixture()
+        native = SimpleNamespace(config=SimpleNamespace(clip_length=17, token_drop=3))
+        native._encode_clip = lambda pixels: torch.empty(
+            1, 48, 1 if pixels.shape[2] == 1 else 5, 8, 8, device='meta')
+        for frames in (1, 8, 17, 18, 21, 22, 124, 128):
+            with self.subTest(frames=frames):
+                aligned = min(frames, max(1, (frames - 5) // 17) * 17 + 5)
+                latent = AutoencoderKLMiniMaxH3._encode(
+                    native, torch.empty(1, 3, aligned, 64, 64, device='meta'))
+                feature = fixture.measure([SimpleNamespace(
+                    kind='video', frames=SimpleNamespace(shape=(frames, 64, 64, 3)), has_audio=False)])
+                self.assertEqual(feature.dit_tokens - 1016, latent.shape[2] * 16)
+
+    def test_audio_rows_use_native_meta_vae_and_cache_only_meta_weights(self):
+        from diffusers import AutoencoderKLMiniMaxH3Audio
+
+        fixture = self.fixture()
+        with torch.device('meta'):
+            native = AutoencoderKLMiniMaxH3Audio()
+        fixture.components.audio_vae.config = native.config
+        fixture.modules['torch'] = torch
+        fixture.modules['diffusers'] = SimpleNamespace(AutoencoderKLMiniMaxH3Audio=AutoencoderKLMiniMaxH3Audio)
+        cached = None
+        for samples in (32000, 165888, 480256):
+            with self.subTest(samples=samples), torch.no_grad():
+                expected = native.encode(torch.empty(2, 1, samples, device='meta'), return_dict=False)[0].mode()
+                feature = fixture.measure([SimpleNamespace(
+                    kind='audio', has_audio=True, audio=SimpleNamespace(shape=(2, samples)))])
+                self.assertEqual(feature.dit_tokens - 1016, expected.shape[0] * expected.shape[-1])
+                self.assertEqual((feature.largest_audio_samples, feature.audio_encodes), (samples, 1))
+                if cached is not None:
+                    self.assertIs(fixture.workload.audio_meta, cached)
+                cached = fixture.workload.audio_meta
+        self.assertTrue(all(parameter.device.type == 'meta' for parameter in cached.parameters()))
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

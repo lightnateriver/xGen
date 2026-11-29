@@ -781,9 +781,9 @@ def add_h3_cuda_arguments(parser, *, service=False):
     )
     group.add_argument(
         "--h3_cuda_dit_residency",
-        choices=("resident", "conditioning", "reference"),
+        choices=("resident", "conditioning", "reference", "auto"),
         default=None,
-        help="H3 Base DiT placement (default: resident). conditioning/reference explicitly stage weights on CPU; independent weight managers retain ownership.",
+        help="H3 Base DiT placement (default: resident). NPU Ref2VA auto selects resident/reference from normalized inputs; conditioning/reference explicitly stage weights on CPU.",
     )
     group.add_argument(
         "--h3_cuda_phaa_fp8",

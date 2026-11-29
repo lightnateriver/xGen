@@ -125,10 +125,13 @@ if [[ $backend == npu ]]; then
   export COMBINED_ENABLE=${COMBINED_ENABLE:-1} MEMORY_FRAGMENTATION=${MEMORY_FRAGMENTATION:-1}
   export ENCRYPTION_WEIGHT=${ENCRYPTION_WEIGHT:-false}
   launch=(--master_addr=127.0.0.1 --master_port="${MASTER_PORT:-29530}")
+  residency=resident
+  phaa=2
+  if [[ $task == ref2va ]]; then residency=auto; phaa=7; fi
   profile=(--transformer_path "$base_transformer" --adaln_cache_file "$base_adaln"
     --atten vc --h3-opts all --matmul_quant "${MATMUL_QUANT:-int8}" --vae_matmul_quant none --rope_fused
-    --h3_vae_backend tiles --text_encoder_tp 8 --phaa_num 2
-    --h3_dit_residency resident)
+    --h3_vae_backend tiles --text_encoder_tp 8 --phaa_num "$phaa"
+    --h3_dit_residency "$residency")
 else
   if [[ ${H3_FAST:-0} == 1 ]]; then
     export XGEN_PHAA_DEVICE_JOIN=1 XGEN_PHAA_ASYNC_EXCHANGE=1

@@ -31,11 +31,37 @@ RTX 5090 32G 与 NPU B3 64G 的成对 Ref2VA 脚本、服务 JSON 和参数对�
 | 音频 VAE | 编码卷积并行、受支持的长音频解码并行 | 保持原 FP32 精度和非支持形状的原实现 |
 | 运行时 | 按组件需求建立并行组 | DiT 布局、文本 TP、通信精度、内存策略 |
 
-`--h3_dit_residency resident/conditioning/reference` 独立管理显存策略，普通 H3 Base 默认 `resident`；省略参数与显式指定 `resident` 的执行策略相同。加载器不再隐式安装 DiT 分块 offload，`inherit` 已删除。
+`--h3_dit_residency resident/conditioning/reference/auto` 独立管理显存策略，普通 H3 Base 默认 `resident`；省略参数与显式指定 `resident` 的执行策略相同。NPU B3 的推荐 Ref2VA 脚本与 JSON 显式选择 `auto`。加载器不再隐式安装 DiT 分块 offload，`inherit` 已删除。
 
 `conditioning` 在文本/视觉编码期间暂存 DiT 到 CPU，结束后恢复；`reference` 延迟到第一次 DiT 计算前恢复，二者仅支持 Ref2VA。Refiner 协调器继续负责两阶段驻留，拒绝叠加 `conditioning/reference`。显式选择 FSDP/infinite-vram 时由其管理权重，默认策略不覆盖它们，并拒绝额外指定 H3 驻留策略。
 
 组件默认实现不选择主干量化、稀疏 attention、视频解码模式或输出尺寸。CUDA 的 `sage-fp8-full-parallel` 名称保留为硬件精度/算子预设，组件默认行为不依赖它。
+
+<a id="npu-auto-residency"></a>
+### NPU Ref2VA 自动驻留
+
+`auto` 复用已有驻留参数，每次请求在参考素材归一化后选择 `resident` 或 `reference`。framework 根据实际文本、图像、视频及音频形状计算条件 token、DiT 总 token、最大单段视频 FP32 输入字节数、最大音频样本数和音频编码次数；adaptor 只负责标定策略与请求生命周期，不按素材文件大小或文件数量猜测显存。
+
+策略 `b1-64g-v1` 的候选范围如下，各项上限须同时满足：
+
+| 输入类别 / 策略 | 条件 token | DiT 总 token | 最大视频字节数 | 最大音频样本数 | 音频编码次数 |
+|---|---:|---:|---:|---:|---:|
+| 纯图像，resident | 114194 | 336664 | 0 | 0 | 0 |
+| 含视频或音频，resident | 104698 | 408728 | 1535901696 | 165888 | 4 |
+| 其余输入，reference 的标定范围 | 144873 | 471153 | 4273274880 | 480256 | 3 |
+
+`reference` 在文本/视觉和参考 VAE 编码前将已有 DiT 权重移到 CPU，在第一次 DiT forward 前恢复，不重新加载或量化权重。策略不修改启动参数，因此服务缓存键保持 `auto`，连续大小请求之间不残留上次选择；同一 pipeline 拒绝并发请求。若权重暂存后请求失败且未恢复，保留原异常并要求重启 worker，避免下一次请求使用不完整状态。
+
+标定来自八卡 Ascend 910B1、64 GiB/卡的特定输入，输出为 1344×768、24fps、124–362 帧。推荐 B3 配置复用该候选策略，当前提交没有 B3 整网容量或时延验收。各维度上限并不证明范围内所有组合都能通过，也不保证固定显存余量；超出输入范围或输出几何范围时仍选 `reference`，记录 `within_calibration_limits=false` 并警告容量未验收。`H3_NPU_RESIDENCY` 日志只记录规模与选择，不记录 prompt 或素材内容。
+
+`auto` 仅支持 NPU Base Ref2VA：world/SP/文本 TP 均为 8、BF16 接口、`matmul_quant=int8`、`atten=vc`、`h3-opts all`、PHAA7、20 次实际 DiT、`max` 参考图处理、FFN 不分块、tiles 和 `vae_matmul_quant=none`。不叠加 FSDP、分块 offload、2K Refiner、条件重叠、Turbo、额外 LoRA 或 DiT 缓存。启动时拒绝不同配方；需要其他量化、attention、融合或 VAE 组合时，显式改为 `resident/conditioning/reference` 并单独验证。例如：
+
+```bash
+bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh \
+  --h3_dit_residency reference --h3-opts none
+```
+
+PHAA7 用于这一容量配方，不代表对所有小输入更快。CUDA 推荐配置仍使用 PHAA2 / resident；NPU T2VA、I2VA/FL2VA 的通用入口仍使用 PHAA2 / resident。
 
 <a id="input-refiner"></a>
 ## 输入 Token Refiner

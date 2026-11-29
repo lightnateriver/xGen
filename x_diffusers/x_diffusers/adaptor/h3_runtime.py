@@ -115,7 +115,13 @@ def run_video_request(pipe, args, parameters, *, output):
     condition_context = nullcontext()
     if getattr(args, "h3_condition_overlap", False):
         condition_context = condition_overlap_context(pipe, args)
+    residency = None
+    if getattr(args, "h3_cuda_dit_residency", None) == "auto":
+        residency = getattr(pipe, "_h3_npu_residency", None)
+        if residency is None:
+            raise RuntimeError("Automatic NPU residency was not installed on this pipeline")
     with (
+        residency.request() if residency is not None else nullcontext(),
         base_temporal_padding(pipe, parameters["num_frames"]),
         fusion_context(transformer),
         condition_context,

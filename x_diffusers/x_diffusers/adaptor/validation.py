@@ -308,9 +308,15 @@ def resolve_h3_options(args, backend):
             raise ValueError(key + " must be boolean")
         setattr(args, key, False if value is None else value)
     residency = getattr(args, "h3_cuda_dit_residency", None)
-    if residency is not None and residency not in ("resident", "conditioning", "reference"):
-        raise ValueError("H3 DiT residency must be resident, conditioning or reference")
-    if residency is not None:
+    if residency is not None and residency not in ("resident", "conditioning", "reference", "auto"):
+        raise ValueError("H3 DiT residency must be resident, conditioning or reference, or NPU auto")
+    if residency == "auto":
+        from .h3_npu_residency import validate_auto_recipe
+
+        if args.h3_cuda_conditioning_offload or args.h3_cuda_reference_offload:
+            raise ValueError("Automatic H3 residency conflicts with explicit conditioning/reference offload flags")
+        validate_auto_recipe(args, backend)
+    elif residency is not None:
         expected = (residency != "resident", residency == "reference")
         actual = (args.h3_cuda_conditioning_offload, args.h3_cuda_reference_offload)
         if any(actual) and actual != expected:
@@ -319,7 +325,7 @@ def resolve_h3_options(args, backend):
             )
         args.h3_cuda_conditioning_offload, args.h3_cuda_reference_offload = expected
     args.h3_cuda_dit_residency = (
-        "reference"
+        "auto" if residency == "auto" else "reference"
         if args.h3_cuda_reference_offload
         else "conditioning"
         if args.h3_cuda_conditioning_offload

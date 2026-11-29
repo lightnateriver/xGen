@@ -55,3 +55,7 @@ jobs:
         run: python tests/test_h3_stream_decode_cpu.py
       - name: Check H3 CUDA-default fallbacks and request cache lifetime on CPU
         run: python tests/test_h3_cuda_defaults_cpu.py
+      - name: Check NPU fusion contracts and automatic residency native VAE shapes
+        env:
+          PYTHONPATH: x_diffusers:x_base
+        run: python x_diffusers/tests/test_h3_npu_migration_cpu.py

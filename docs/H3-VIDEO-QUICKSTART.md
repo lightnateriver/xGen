@@ -44,12 +44,14 @@ mkdir -p outputs
 | 主 DiT 组件实现 | 兼容时自动融合 Norm/AdaLN/残差、BF16 SwiGLU，并复用请求内 RoPE 表 | 原有 Ascend 融合与回退规则 |
 | 输入 Token Refiner | Sage 策略映射到 cuDNN，FFN 跟随 FP8 量化方案 | attention 经 VC 管理器，整个模块保留 BF16 |
 | FFN 分块 | 默认 0，按需显式设置 | 默认 0，不注入 2048 |
-| DiT SP / 文本 TP / PHAA | 8 / 8 / 2 | 8 / 8 / 2 |
-| DiT 驻留 | resident | resident |
+| DiT SP / 文本 TP / PHAA | 8 / 8 / 2 | 8 / 8 / 7 |
+| DiT 驻留 | resident | auto，逐请求选择 resident/reference |
 | 视频 VAE | tiles、无 VAE 量化、组件来自主模型 | tiles、无 VAE 量化、组件来自主模型 |
 | AdaLN 资产 | 主目录下 `xgen-adaln/ref2va` 的 Transformer 与 20 步表 | `model-cache/base-ref2va` 与 `ref2va-21step.safetensors` |
 
 两套离线脚本都显式使用 124 帧；HTTP 沿用 `duration × 24` 的请求规则，5 秒请求为 120 帧，不使用离线脚本帧数覆盖服务契约。脚本与 JSON 统一使用 `matmul_quant` 和 `atten` 选择量化、attention；`h3_dit_residency` 与 `h3_refiner_ff_chunk_size` 分别管理驻留和 FFN 分块。输入 Refiner 的量化、attention 不再提供独立开关，具体层范围见[统一配置](H3-CONFIGURATION.md#input-refiner)。
+
+NPU 的 `auto` 在模型完成参考素材归一化后计算规模，小输入保留 DiT 常驻，大输入在参考编码期间暂存到 CPU。此方案移植自 B1 64GiB 标定，B3 尚未做本次整网验收；阈值、配方约束和手动覆盖见[自动驻留](H3-CONFIGURATION.md#npu-auto-residency)。
 
 ```bash
 bash example/diffusers/scripts/infer_minimax_h3_ref2va_cuda5090.sh
@@ -90,6 +92,8 @@ bash example/diffusers/scripts/run_h3.sh npu r2va 15 768p inputs/ref01.png
 ```
 
 默认使用 VC、Ascend 融合、INT8 DiT、组件默认调度 和 tiles。T2VA/I2VA 使用 `model-cache/base-t2va` 与 `t2va-21step.safetensors`，Ref2VA 使用对应 `base-ref2va` 与 `ref2va-21step.safetensors`；`BASE_TRANSFORMER`、`BASE_ADALN` 可指定其他配对路径。
+
+通用启动器在 NPU Ref2VA 下选择 PHAA7 / auto，T2VA 与首尾帧仍为 PHAA2 / resident。覆盖 `MATMUL_QUANT` 等标定配方参数时，须同时追加手动 `--h3_dit_residency resident/conditioning/reference`，其他 VAE 后端同理。
 
 NPU B3 的完整展开入口为 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)，对应配置及与 5090 的区别见[两套硬件方案](#hardware-profiles)。修改其中的本地资产路径、参考素材与 prompt 后运行：
 

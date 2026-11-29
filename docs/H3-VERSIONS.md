@@ -6,7 +6,7 @@
 
 | 版本 | 主要能力 |
 |---|---|
-| v0.7.1（当前分支） | 统一 `atten` / `matmul_quant`、5090/B3 推荐脚本、Diffusers VAE 组件加载；兼容 CUDA FP8 路径的 DiT 融合和请求内 RoPE 复用由组件默认管理 |
+| v0.7.1（当前分支） | 统一 `atten` / `matmul_quant`、5090/B3 推荐脚本、Diffusers VAE 组件加载；兼容 CUDA FP8 路径的 DiT 融合和请求内 RoPE 复用由组件默认管理；NPU Ref2VA 用 PHAA7 / auto 逐请求选择驻留，复用 B1 64GiB 候选标定 |
 | v0.6 | 独立 H3-Image 生成/编辑；NPU 文本 W8A8、VC 与 Ascend 融合；Ref2VA 图片缩放选择；CUDA tiles 可选 VAE 编译 |
 | v0.5 | CUDA/NPU 共用组件调度、组件默认并行与 tiles；继续保留各自精度和后端约束 |
 | v0.4 | CUDA H3 组件并行与全并行预设；MaaS V2、首尾帧、多媒体校验与输出发布 |

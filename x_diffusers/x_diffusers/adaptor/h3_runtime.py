@@ -20,6 +20,17 @@ def release_request_memory():
 
     started = time.perf_counter()
     accelerator = torch.get_device_module(device_type())
+    if os.environ.get("H3_FAST_MEMORY_RELEASE", "0") == "1":
+        threshold_gib = float(os.environ.get("H3_MEMORY_RELEASE_THRESHOLD_GIB", "54.0"))
+        allocated = accelerator.memory_allocated()
+        reserved = accelerator.memory_reserved()
+        if reserved < int(threshold_gib * (1024 ** 3)):
+            logger.info(
+                "H3_REQUEST_MEMORY_RELEASE device=%s fast_skip=true seconds=%.3f "
+                "allocated=%d reserved=%d threshold_gib=%.1f",
+                device_type(), time.perf_counter() - started, allocated, reserved, threshold_gib,
+            )
+            return
     gc.collect()
     accelerator.synchronize()
     allocated = accelerator.memory_allocated()
@@ -314,6 +325,12 @@ def load_h3_references(paths):
 
     loaders = {"image": MiniMaxH3ImageReference, "video": MiniMaxH3VideoReference,
                "audio": MiniMaxH3AudioReference}
+    if os.environ.get("H3_PARALLEL_REF_LOAD", "0") == "1" and len(paths) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        def _load_one(path):
+            return loaders[h3_reference_media_kind(path)].from_file(path)
+        with ThreadPoolExecutor(max_workers=min(8, len(paths))) as pool:
+            return list(pool.map(_load_one, paths))
     return [loaders[h3_reference_media_kind(path)].from_file(path) for path in paths]
 
 

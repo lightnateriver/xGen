@@ -1155,12 +1155,16 @@ def parallelism_ability(pipe, args):
                 prepare_text_tp(pipe)
             # TP 替换后重新 apply group offloading (load_minimax_h3_pipe 中跳过了)
             if not hasattr(pipe.text_encoder, '_tp_offload_applied'):
-                from diffusers.hooks import apply_group_offloading
                 backend = device_type()
                 onload_device = torch.device(backend, torch.get_device_module(backend).current_device())
-                apply_group_offloading(pipe.text_encoder, offload_type="leaf_level",
-                                       onload_device=onload_device, offload_device=torch.device("cpu"),
-                                       use_stream=True, low_cpu_mem_usage=True)
+                if os.environ.get("H3_TEXT_ENCODER_RESIDENT", "0") == "1":
+                    pipe.text_encoder.to(onload_device)
+                    logger.info("H3_TEXT_ENCODER_RESIDENT=1: keeping TP text_encoder resident on %s", onload_device)
+                else:
+                    from diffusers.hooks import apply_group_offloading
+                    apply_group_offloading(pipe.text_encoder, offload_type="leaf_level",
+                                           onload_device=onload_device, offload_device=torch.device("cpu"),
+                                           use_stream=True, low_cpu_mem_usage=True)
                 pipe.text_encoder._tp_offload_applied = True
         else:
             logger.warning(

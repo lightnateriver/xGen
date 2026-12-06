@@ -423,17 +423,26 @@ def configure_vaes(
     """VAE-owned encoder and long-audio scheduling; preserve each codec's boundaries."""
     if not options.component_parallel:
         return
+    enc_stage = stage_weights and (os.environ.get("H3_VAE_ENCODER_RESIDENT", "0") != "1")
+    aud_stage = stage_weights and (os.environ.get("H3_AUDIO_VAE_RESIDENT", "0") != "1")
     if not hasattr(vae, "_h3_encoder_parallel_metrics"):
-        if (stage_weights and options.matmul_quant != "fp8"
+        if (enc_stage and options.matmul_quant != "fp8"
                 and options.h3_vae_backend != "tiles"):
             # The encoder root hook makes pipeline.to() skip the complete VAE.
             # Finish placing native decoder buffers before installing that hook.
             vae.decoder.to(device)
             vae.post_quant_conv.to(device)
-        install_video_encoder(vae, group_getter, device, stage_weights=stage_weights)
+        if not enc_stage:
+            vae.encoder.to(device)
+            vae.quant_conv.to(device)
+            logger.info("H3_VAE_ENCODER_RESIDENT=1: keeping video VAE encoder resident on %s", device)
+        install_video_encoder(vae, group_getter, device, stage_weights=enc_stage)
     if not hasattr(audio, "_h3_parallel_metrics"):
-        install_audio_parallel(audio, group_getter, device, True, "long", stage_weights=stage_weights)
-    if stage_weights and not getattr(audio, "_h3_decode_staged", False):
+        if not aud_stage:
+            audio.to(device)
+            logger.info("H3_AUDIO_VAE_RESIDENT=1: keeping audio VAE resident on %s", device)
+        install_audio_parallel(audio, group_getter, device, True, "long", stage_weights=aud_stage)
+    if aud_stage and not getattr(audio, "_h3_decode_staged", False):
         original = audio.decode
 
         @wraps(original)
@@ -816,26 +825,38 @@ class H3StreamDecoder:
         self.vae = vae
         group = dist.group.WORLD if dist.is_initialized() else None
         self.stream = H3StreamVAE(vae, pixel_mean=pixel_mean, pixel_std=pixel_std, group=group)
-        for module in (vae.decoder, vae.post_quant_conv):
-            retain_module(module, torch.device("cpu"))
+        self.decoder_resident = os.environ.get("H3_VAE_DECODER_RESIDENT", "0") == "1"
+        if not self.decoder_resident:
+            for module in (vae.decoder, vae.post_quant_conv):
+                retain_module(module, torch.device("cpu"))
         if fp16_linears:
             count = prepare_decoder_linears(vae.decoder)
             logger.info("H3 stream decoder: %d Linear modules stored as FP16 autocast operands", count)
         self.torch_compile_enabled = bool(torch_compile)
         if self.torch_compile_enabled:
             compile_decoder_tile_subgraph(vae.decoder)
-        # Reuse xGen/Diffusers' CPU-master staging contract. No re-read,
-        # requantization or GPU-to-host weight copy between requests.
-        self.group = ModuleGroup(modules=[vae.post_quant_conv, vae.decoder], offload_device=torch.device("cpu"),
-                                 onload_device=self.device, offload_leader=vae.post_quant_conv,
-                                 stream=self.device_module.Stream(device=self.device), low_cpu_mem_usage=False)
-        self.group.offload_()
+        if self.decoder_resident:
+            vae.post_quant_conv.to(self.device)
+            vae.decoder.to(self.device)
+            self.group = None
+            logger.info("H3_VAE_DECODER_RESIDENT=1: keeping video VAE decoder resident on %s", self.device)
+        else:
+            # Reuse xGen/Diffusers' CPU-master staging contract. No re-read,
+            # requantization or GPU-to-host weight copy between requests.
+            self.group = ModuleGroup(modules=[vae.post_quant_conv, vae.decoder], offload_device=torch.device("cpu"),
+                                     onload_device=self.device, offload_leader=vae.post_quant_conv,
+                                     stream=self.device_module.Stream(device=self.device), low_cpu_mem_usage=False)
+            self.group.offload_()
         self.audio = None
         self.sample_rate = None
         self.metrics = {}
 
     def decode_step(self, block, pipeline, state):
+        _t0 = time.perf_counter()
         pipeline, state = block.sub_blocks["audio"](pipeline, state)
+        _t1 = time.perf_counter()
+        if not dist.is_initialized() or dist.get_rank() == 0:
+            logger.info("H3_AUDIO_DECODE_STEP seconds=%.4f", _t1 - _t0)
         self.audio, self.sample_rate = state.get("audio"), state.get("sampling_rate")
         try:
             return block.sub_blocks["video"](pipeline, state)
@@ -864,8 +885,9 @@ class H3StreamDecoder:
             if prepare is not None:
                 prepare()
             weights_started = time.perf_counter()
-            self.group.onload_()
-            self.group.stream.synchronize()
+            if self.group is not None:
+                self.group.onload_()
+                self.group.stream.synchronize()
             loaded = time.perf_counter()
             with torch.autocast(self.device.type, dtype=self.stream.decode_dtype):
                 if values.output_type != "pil":
@@ -893,11 +915,22 @@ class H3StreamDecoder:
                         audio = audio[..., :round(frame_limit / infer_info.fps * self.sample_rate)]
                     height = int(getattr(infer_info, "save_height", 0) or infer_info.height)
                     width = int(getattr(infer_info, "save_width", 0) or infer_info.width)
-                    session = ChunkedVideoMP4Session(value_range=self.stream.chunk_value_range,
-                        fps=infer_info.fps, audio_waveforms=[audio] if audio is not None else None,
-                        audio_sample_rate=self.sample_rate, batch_frames=17,
-                        video_codec_options={"preset": "fast", "crf": "10", "threads": "0"}, crop=(height, width),
-                        frame_limit=frame_limit)
+                    if os.environ.get("H3_TILES_MP4_OPT", "0") == "1":
+                        _preset = os.environ.get("H3_MP4_PRESET", "veryfast")
+                        _slots = int(os.environ.get("H3_MP4_SLOTS", "4"))
+                        _max_bytes = int(os.environ.get("H3_MP4_MAX_PENDING_MB", "512")) * 1024**2
+                        session = ChunkedVideoMP4Session(value_range=self.stream.chunk_value_range,
+                            fps=infer_info.fps, audio_waveforms=[audio] if audio is not None else None,
+                            audio_sample_rate=self.sample_rate, batch_frames=17,
+                            max_pending=_slots, transfer_slots=_slots, max_pending_bytes=_max_bytes,
+                            video_codec_options={"preset": _preset, "crf": "10", "threads": "0"}, crop=(height, width),
+                            frame_limit=frame_limit)
+                    else:
+                        session = ChunkedVideoMP4Session(value_range=self.stream.chunk_value_range,
+                            fps=infer_info.fps, audio_waveforms=[audio] if audio is not None else None,
+                            audio_sample_rate=self.sample_rate, batch_frames=17,
+                            video_codec_options={"preset": "fast", "crf": "10", "threads": "0"}, crop=(height, width),
+                            frame_limit=frame_limit)
                     # Agree on encoder startup before any rank enters tile collectives.
                     error = None
                     owner = not dist.is_initialized() or dist.get_rank() == 0
@@ -946,7 +979,8 @@ class H3StreamDecoder:
                     logger.exception("H3 VAE %s cleanup failed", name)
             decoded = time.perf_counter()
             try:
-                self.group.offload_()
+                if self.group is not None:
+                    self.group.offload_()
             except Exception as exc:
                 cleanup_error = cleanup_error or exc
                 logger.exception("H3 VAE CPU master restoration failed")

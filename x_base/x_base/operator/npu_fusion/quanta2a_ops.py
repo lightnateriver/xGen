@@ -1,0 +1,33 @@
+"""Custom Ascend C kernels for SP8 QuantA2A pre/post attention pipelines."""
+import os
+from pathlib import Path
+import torch
+from .loader import load_library
+
+_loaded_path = None
+
+
+def _ensure_loaded():
+    global _loaded_path
+    if _loaded_path is None:
+        path = Path(os.environ.get(
+            "H3_QUANTA2A_OPS_LIBRARY",
+            Path(__file__).parent / "f5_quanta2a/build/libh3_quanta2a_ops.so",
+        )).resolve()
+        load_library(str(path))
+        _loaded_path = path
+
+
+def qk_rope_quant(q, k, v, wq, wk, cos, sin, valid_local, *, eps=1e-5, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.qk_rope_quant(q, k, v, wq, wk, cos, sin, int(valid_local), float(eps), int(blocks))
+
+
+def post_a2a_unpack(qi_r, ki_r, vh_r, qks_r, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.post_a2a_unpack(qi_r, ki_r, vh_r, qks_r, int(blocks))
+
+
+def sp8_merge_quant(o_r, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.sp8_merge_quant(o_r, int(blocks))

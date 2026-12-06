@@ -2122,6 +2122,31 @@ class AscendMiniMaxH3AttnProcessor:
         key = key.unflatten(-1, (attn.heads, -1))
         value = value.unflatten(-1, (attn.heads, -1))
 
+        parallel_manager = getattr(attn, "parallel_manager", None)
+        sp_size = parallel_manager.sp_size if parallel_manager is not None else 1
+        if (os.environ.get("H3_QUANTA2A_FUSED_OPS", "0") == "1"
+                and os.environ.get("H3_QUANT_A2A", "0") == "1"
+                and sp_size == 8 and is_phaa_enabled()
+                and attention_manager.is_vc_attention
+                and attention_mask is None
+                and getattr(attn, "_h3_attention_backend", None) is None
+                and rotary_emb is not None and len(rotary_emb) == 2
+                and query.ndim == 4 and query.shape[0] == 1
+                and query.shape[2] == 56 and query.shape[3] == 128
+                and query.shape[1] % 1024 == 0 and query.dtype == torch.bfloat16
+                and type(attn.norm_q) is torch.nn.RMSNorm and type(attn.norm_k) is torch.nn.RMSNorm
+                and attn.norm_q.weight is not None and attn.norm_k.weight is not None
+                and attn.norm_q.weight.shape == (128,) and attn.norm_k.weight.shape == (128,)
+                and rotary_emb[0].shape == (query.shape[1], 96) and rotary_emb[0].dtype == torch.float32
+                and rotary_emb[1].shape == (query.shape[1], 96) and rotary_emb[1].dtype == torch.float32
+                and quant_linear(attn.to_out[0], 7168, query.device)):
+            if _h3_enabled(model, "rope"):
+                model._h3_fusion_diagnostics.hit("rope", f"fused_quanta2a={tuple(query.shape)}")
+            return self._run_quant_a2a_vc_fused(
+                attn, query, key, value, rotary_emb[0], rotary_emb[1],
+                parallel_manager.sp_group, sp_size,
+            )
+
         normalized = None
         fused_rope = getattr(attn, "_h3_fused_partial_rope", False)
         if getattr(attn, "_h3_fused_qk_rms", False):
@@ -2224,6 +2249,78 @@ class AscendMiniMaxH3AttnProcessor:
         return hidden_states
 
     _quant_a2a_pool = {}
+
+    def _run_quant_a2a_vc_fused(self, attn, query, key, value, cos, sin, sp_group, sp_size):
+        import math
+        import torch_npu
+        import torch.distributed as dist
+        from x_base.operator.npu_fusion import quanta2a_ops
+
+        B, Sq, H, D = query.shape
+        P = H // sp_size
+        nb = Sq // 128
+        pad = get_pad("mmh3_seq")
+        S_padded = sp_size * Sq
+        S_real = S_padded - pad
+        sp_rank = dist.get_rank(sp_group)
+        valid_local = max(0, min(Sq, S_real - sp_rank * Sq))
+
+        eps = float(attn.norm_q.eps if attn.norm_q.eps is not None else 1e-5)
+        qi_s, ki_s, vh_s, qks_s = quanta2a_ops.qk_rope_quant(
+            query.contiguous(), key.contiguous(), value.contiguous(),
+            attn.norm_q.weight.detach().contiguous(), attn.norm_k.weight.detach().contiguous(),
+            cos.contiguous(), sin.contiguous(), valid_local, eps=eps,
+        )
+
+        pool_key = (query.device.index, sp_size, P, Sq, D)
+        pool = self._quant_a2a_pool.get(pool_key)
+        if pool is None:
+            if sp_rank == 0:
+                logger.info("H3_QUANTA2A_FUSED_OPS_ACTIVE: shape=%s S_real=%d S_padded=%d",
+                            tuple(query.shape), S_real, S_padded)
+            def _nd(x):
+                if torch_npu.get_npu_format(x) != 2:
+                    x = torch_npu.npu_format_cast(x, 2)
+                return x
+            pool = {
+                "qi_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.int8)),
+                "ki_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.int8)),
+                "vh_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.float16)),
+                "qks_r": _nd(torch.empty((sp_size, P, 2, nb), device=query.device, dtype=torch.float32)),
+                "o_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.bfloat16)),
+            }
+            self._quant_a2a_pool[pool_key] = pool
+
+        qi_r, ki_r, vh_r, qks_r, o_r = pool["qi_r"], pool["ki_r"], pool["vh_r"], pool["qks_r"], pool["o_r"]
+        dist.all_to_all_single(qks_r, qks_s.view(sp_size, P, 2, nb), group=sp_group)
+        dist.all_to_all_single(qi_r, qi_s.view(sp_size, P, Sq, D), group=sp_group)
+        dist.all_to_all_single(ki_r, ki_s.view(sp_size, P, Sq, D), group=sp_group)
+        dist.all_to_all_single(vh_r, vh_s.view(sp_size, P, Sq, D), group=sp_group)
+
+        qi_h, ki_h, vh_h, qs_h, ks_h = quanta2a_ops.post_a2a_unpack(qi_r, ki_r, vh_r, qks_r)
+
+        scale = 1.0 / math.sqrt(D)
+        coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
+        raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+            qi_h, ki_h, vh_h, coeff, row_fast, scale, S_real, True,
+        )
+        out = torch.ops.vc_laser_finalnorm_output_pipeline.normalize(raw_out, stats, S_padded, D, 2)
+        o_send = out.view(P, sp_size, Sq, D).transpose(0, 1).contiguous()
+
+        dist.all_to_all_single(o_r, o_send, group=sp_group)
+        q_out, s_out = quanta2a_ops.sp8_merge_quant(o_r)
+        hidden_states = quant_matmul(q_out, s_out, attn.to_out[0], (B, Sq, H * D))
+        hidden_states = attn.to_out[1](hidden_states)
+
+        lag = int(os.environ.get("H3_QUANT_A2A_LAG", "1"))
+        if lag > 0:
+            ev_q = pool.setdefault("ev_ring", [])
+            ev_cur = torch.npu.Event()
+            ev_cur.record()
+            ev_q.append(ev_cur)
+            if len(ev_q) > lag:
+                ev_q.pop(0).synchronize()
+        return hidden_states
 
     def _run_quant_a2a_vc(self, attn, query, key, value, sp_group, sp_size):
         import math

@@ -688,7 +688,12 @@ class LocalSpan:
     def for_rank(cls, total, peers, rank):
         if total < 1 or peers < 1 or not 0 <= rank < peers:
             raise ValueError('Invalid H3 local sequence layout')
-        length = (total + peers - 1) // peers
+        if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers == 8:
+            align = peers * 256
+            padded_total = ((total + align - 1) // align) * align
+            length = padded_total // peers
+        else:
+            length = (total + peers - 1) // peers
         start = rank * length
         return cls(start, length, max(0, min(length, total-start)))
 
@@ -718,7 +723,13 @@ def prepare_local(model, video, audio, text, positions, text_indices, video_indi
         torch._assert_async(((indices >= 0) & (indices < len(positions))).all(),
                             'H3 packed modality index is outside the sequence')
     if peers > 1:
-        set_pad('mmh3_seq', len(positions), manager.sp_group)
+        if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers == 8:
+            _pad = span.length * peers - len(positions)
+            from x_base.sequence_parallelism.padding import get_pad_manager, PAD_DICT
+            PAD_DICT["mmh3_seq"] = _pad
+            get_pad_manager()._pads["mmh3_seq"] = _pad
+        else:
+            set_pad('mmh3_seq', len(positions), manager.sp_group)
     # The text refiner is a separate full-context transformer, not token-wise.
 
     embeds = project_text(model, text)
@@ -2206,6 +2217,107 @@ class AscendMiniMaxH3AttnProcessor:
         hidden_states = attn.to_out[1](hidden_states)
         return hidden_states
 
+    _quant_a2a_pool = {}
+
+    def _run_quant_a2a_vc(self, attn, query, key, value, sp_group, sp_size):
+        import math
+        import torch_npu
+        import torch.distributed as dist
+
+        B, Sq, H, D = query.shape
+        P = H // sp_size
+        pad = get_pad("mmh3_seq")
+        S_padded = sp_size * Sq
+        S_real = S_padded - pad
+        sp_rank = dist.get_rank(sp_group)
+
+        # Ensure padded tail tokens are zeroed before block-128 quantization for 100% bit-exactness
+        valid_local = max(0, min(Sq, S_real - sp_rank * Sq))
+        if valid_local < Sq:
+            query[:, valid_local:].zero_()
+            key[:, valid_local:].zero_()
+            value[:, valid_local:].zero_()
+
+        def _nd(x):
+            if not x.is_contiguous():
+                x = x.contiguous()
+            if torch_npu.get_npu_format(x) != 2:
+                x = torch_npu.npu_format_cast(x, 2)
+            return x
+
+        q_bhsd = _nd(query.permute(0, 2, 1, 3))
+        k_bhsd = _nd(key.permute(0, 2, 1, 3))
+        qi_s, qs_s = torch.ops.vc_laser_quant_preprocess.quantize(q_bhsd)
+        ki_s, ks_s = torch.ops.vc_laser_quant_preprocess.quantize(k_bhsd)
+        vh_s = value.to(torch.float16).permute(0, 2, 1, 3).contiguous()
+        nb = Sq // 128
+        qks_s = torch.stack([qs_s.view(sp_size, P, nb), ks_s.view(sp_size, P, nb)], dim=2).contiguous()
+
+        pool_key = (query.device.index, sp_size, P, Sq, D)
+        pool = self._quant_a2a_pool.get(pool_key)
+        if pool is None:
+            if sp_rank == 0:
+                logger.info("H3_QUANT_A2A_ACTIVE: shape=%s S_real=%d S_padded=%d mode=%s",
+                            tuple(query.shape), S_real, S_padded, os.environ.get("H3_QUANT_A2A_MODE", "h7"))
+            pool = {
+                "qi_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.int8)),
+                "ki_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.int8)),
+                "vh_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.float16)),
+                "qks_r": _nd(torch.empty((sp_size, P, 2, nb), device=query.device, dtype=torch.float32)),
+                "o_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.bfloat16)),
+            }
+            self._quant_a2a_pool[pool_key] = pool
+
+        qi_r, ki_r, vh_r, qks_r, o_r = pool["qi_r"], pool["ki_r"], pool["vh_r"], pool["qks_r"], pool["o_r"]
+        dist.all_to_all_single(qks_r, qks_s, group=sp_group)
+        dist.all_to_all_single(qi_r, qi_s.view(sp_size, P, Sq, D), group=sp_group)
+        dist.all_to_all_single(ki_r, ki_s.view(sp_size, P, Sq, D), group=sp_group)
+        dist.all_to_all_single(vh_r, vh_s.view(sp_size, P, Sq, D), group=sp_group)
+
+        scale = 1.0 / math.sqrt(D)
+        mode = os.environ.get("H3_QUANT_A2A_MODE", "h7")
+        if mode == "h1":
+            qi_h = qi_r.transpose(0, 1).contiguous()
+            ki_h = ki_r.transpose(0, 1).contiguous()
+            vh_h = vh_r.transpose(0, 1).contiguous()
+            qs_h = qks_r[:, :, 0, :].transpose(0, 1).contiguous().view(P, 1, 1, sp_size * nb)
+            ks_h = qks_r[:, :, 1, :].transpose(0, 1).contiguous().view(P, 1, 1, sp_size * nb)
+            outs = []
+            for c in range(P):
+                coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[c], ks_h[c], scale)
+                raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                    qi_h[c].view(1, 1, S_padded, D), ki_h[c].view(1, 1, S_padded, D), vh_h[c].view(1, 1, S_padded, D),
+                    coeff, row_fast, scale, S_real, True)
+                outs.append(torch.ops.vc_laser_finalnorm_output_pipeline.normalize(raw_out, stats, S_padded, D, 2).view(sp_size, Sq, D))
+            o_send = torch.stack(outs, dim=0).transpose(0, 1).contiguous()
+        else:
+            qi_h = qi_r.transpose(0, 1).contiguous().view(1, P, S_padded, D)
+            ki_h = ki_r.transpose(0, 1).contiguous().view(1, P, S_padded, D)
+            vh_h = vh_r.transpose(0, 1).contiguous().view(1, P, S_padded, D)
+            qs_h = qks_r[:, :, 0, :].transpose(0, 1).contiguous().view(1, P, sp_size * nb)
+            ks_h = qks_r[:, :, 1, :].transpose(0, 1).contiguous().view(1, P, sp_size * nb)
+            coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
+            raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(qi_h, ki_h, vh_h, coeff, row_fast, scale, S_real, True)
+            out = torch.ops.vc_laser_finalnorm_output_pipeline.normalize(raw_out, stats, S_padded, D, 2)
+            o_send = out.view(P, sp_size, Sq, D).transpose(0, 1).contiguous()
+
+        dist.all_to_all_single(o_r, o_send, group=sp_group)
+        hidden_states = o_r.permute(2, 0, 1, 3).reshape(B, Sq, H * D).contiguous()
+        hidden_states = _h3_project_output(attn.to_out[0], hidden_states)
+        hidden_states = attn.to_out[1](hidden_states)
+
+        # Bound async launch queue depth (1-block-behind event throttle) to prevent
+        # TASK_QUEUE_ENABLE=2 + HCCL from accumulating 20+ GB of queued temporaries.
+        lag = int(os.environ.get("H3_QUANT_A2A_LAG", "1"))
+        if lag > 0:
+            ev_q = pool.setdefault("ev_ring", [])
+            ev_cur = torch.npu.Event()
+            ev_cur.record()
+            ev_q.append(ev_cur)
+            if len(ev_q) > lag:
+                ev_q.pop(0).synchronize()
+        return hidden_states
+
     def _phaa_parallel(
         self,
         attn: MiniMaxH3Attention,
@@ -2226,6 +2338,14 @@ class AscendMiniMaxH3AttnProcessor:
         56 heads, 8 NPUs, phaa_num=2 → 7 heads/dev → chunks [4, 3].
         """
         head_dim = query.shape[-1]
+        if (os.environ.get("H3_QUANT_A2A", "0") == "1"
+                and attention_manager.is_vc_attention
+                and attention_mask is None
+                and getattr(attn, "_h3_attention_backend", None) is None
+                and sp_size == 8 and query.ndim == 4 and query.shape[0] == 1
+                and head_dim == 128 and query.shape[1] % 256 == 0
+                and query.dtype == torch.bfloat16):
+            return self._run_quant_a2a_vc(attn, query, key, value, sp_group, sp_size)
 
         # Flatten to (B, S, heads * head_dim) for run_phaa_attention
         query = query.flatten(-2)
@@ -2330,8 +2450,15 @@ def _split_sequence_for_sp(
         return None, None, hidden_states, rotary_emb, adaln_indices, attention_mask
 
     sp_group = parallel_manager.sp_group
-    set_pad("mmh3_seq", hidden_states.shape[1], sp_group)
-    _pad = get_pad("mmh3_seq")
+    if os.environ.get("H3_QUANT_A2A", "0") == "1" and parallel_manager.sp_size == 8:
+        _align = parallel_manager.sp_size * 256
+        _pad = (_align - (hidden_states.shape[1] % _align)) % _align
+        from x_base.sequence_parallelism.padding import get_pad_manager, PAD_DICT
+        PAD_DICT["mmh3_seq"] = _pad
+        get_pad_manager()._pads["mmh3_seq"] = _pad
+    else:
+        set_pad("mmh3_seq", hidden_states.shape[1], sp_group)
+        _pad = get_pad("mmh3_seq")
 
     hidden_states = split_sequence(hidden_states, sp_group, dim=1, pad=_pad)
     cos, sin = rotary_emb

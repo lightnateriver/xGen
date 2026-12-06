@@ -1437,7 +1437,33 @@ def pipe_to_device(pipe, args):
 
         offload_audio(pipe.audio_vae)
 
+    if device_type() == "npu" and os.environ.get("H3_MATMUL_NZ", "0") == "1":
+        _apply_selective_nz_weights(getattr(pipe, "transformer", None))
+
     return pipe
+
+
+def _apply_selective_nz_weights(model):
+    if model is None:
+        return
+    import torch_npu
+    from x_base.operator.matmul import WeightQuantLinearModule
+    min_out = int(os.environ.get("H3_MATMUL_NZ_MIN_OUT", "7168"))
+    prev_allow = getattr(torch.npu.config, "allow_internal_format", False)
+    converted = 0
+    try:
+        torch.npu.config.allow_internal_format = True
+        for name, mod in model.named_modules():
+            if isinstance(mod, WeightQuantLinearModule):
+                w = mod.weight
+                if (w is not None and w.device.type == "npu" and w.ndim == 2
+                        and w.dtype == torch.int8 and w.shape[0] >= min_out):
+                    w_nz = torch_npu.npu_format_cast(w.data.contiguous(), 29)
+                    mod.weight = torch.nn.Parameter(w_nz, requires_grad=False)
+                    converted += 1
+    finally:
+        torch.npu.config.allow_internal_format = prev_allow
+    logger.info("H3_MATMUL_NZ=1: converted %d WeightQuantLinearModule weights (out>=%d) to FRACTAL_NZ (29)", converted, min_out)
 
 
 def prepare_h3_refiner(manager, args):

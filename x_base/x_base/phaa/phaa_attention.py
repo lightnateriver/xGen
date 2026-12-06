@@ -25,6 +25,7 @@ Note (P1-4):
     Callers that need it (e.g. Wan img attention) should capture it via closure.
 """
 
+import os
 from contextlib import nullcontext
 
 import torch
@@ -137,8 +138,10 @@ def run_phaa_attention(
 
     if gather_priority and not fp8_transport:
         raise ValueError("PHAA gather priority requires FP8 transport")
-    if device_join and (not fp8_transport or scatter_stream is not None or extra_attn_fn is not None):
-        raise ValueError("PHAA device join requires single-stream FP8 transport without extra attention")
+    if not device_join and os.environ.get("H3_PHAA_DEVJOIN", "0") == "1" and scatter_stream is None and extra_attn_fn is None:
+        device_join = True
+    if device_join and ((not fp8_transport and query.device.type != "npu") or scatter_stream is not None or extra_attn_fn is not None):
+        raise ValueError("PHAA device join requires single-stream FP8 or NPU transport without extra attention")
     if async_exchange:
         if not device_join:
             raise ValueError("PHAA async exchange requires device join")
@@ -223,6 +226,8 @@ def run_phaa_attention(
         else:
             for output, tensor in zip(outputs, inputs):
                 exchange(output, tensor, group=sp_group)
+                if device_join:
+                    tensor.record_stream(comm_stream)
         if not async_exchange:
             all2all_before_attn_is_finished[index].record(comm_stream)
 

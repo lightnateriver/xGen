@@ -767,13 +767,103 @@ class H3StreamVAE:
     def owns_chunk_output(self):
         return self.group is None or dist.get_rank(self.group) == 0
 
-    def _chunks(self, latent):
+    def _chunks_batched_tiles(self, z):
+        vae, group = self.vae, self.group
+        world, rank = dist.get_world_size(group), dist.get_rank(group)
+        ratio = vae.spatial_compression_ratio
+        y, hs, yo = vae._split_tiles(z.shape[-2] * ratio, vae.tile_sample_min_height, vae.tile_sample_min_overlap_height)
+        x_pos, ws, xo = vae._split_tiles(z.shape[-1] * ratio, vae.tile_sample_min_width, vae.tile_sample_min_overlap_width)
+        num_tiles = len(y) * len(x_pos)
+        tokens = vae.tokens_chunk_size
+        drop = vae.config.token_drop
+        t_ratio = vae.temporal_compression_ratio
+        chunk_frames = tokens * t_ratio
+        pad = (-(z.shape[2] + drop)) % tokens
+        count = (z.shape[2] + drop + pad) // tokens - int(drop > 0)
+        if count < 1:
+            raise ValueError("H3 VAE latent sequence is too short for temporal decode")
+        original_tokens = z.shape[2]
+        z_pad = torch.cat([z, z[:, :, -1:].repeat(1, 1, pad, 1, 1)], dim=2) if pad else z
+        tail = vae.config.clip_length % t_ratio
+        pad_frames = sum(tail if tail and (original_tokens + k) % tokens == 0 else t_ratio for k in range(pad))
+        remaining = count * (chunk_frames - vae.frame_pre_padding) + (vae.frame_overlap if drop > 0 else 0) - pad_frames
+        overlap = None
+        batch_sz = max(1, int(os.environ.get("H3_VAE_TILE_BATCH", "4")))
+        pair_size = max(1, int(os.environ.get("H3_VAE_CHUNK_PAIR", "2")))
+        p_mean = torch.tensor(self.pixel_mean, device=z.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
+        p_std = torch.tensor(self.pixel_std, device=z.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
+
+        for p_start in range(0, count, pair_size):
+            p_idxs = list(range(p_start, min(p_start + pair_size, count)))
+            total_tasks = len(p_idxs) * num_tiles
+            per_rank = (total_tasks + world - 1) // world
+            my_tiles = []
+            for k in range(per_rank):
+                tid = min(rank * per_rank + k, total_tasks - 1)
+                c_off, s_id = divmod(tid, num_tiles)
+                c_idx = p_idxs[c_off]
+                i, j = divmod(s_id, len(x_pos))
+                t_start = c_idx * tokens
+                top, left = y[i] // ratio, x_pos[j] // ratio
+                my_tiles.append(z_pad[:, :, t_start:t_start + tokens + vae.token_overlap,
+                                      top:top + hs[i] // ratio, left:left + ws[j] // ratio])
+            decoded_parts = []
+            for s in range(0, len(my_tiles), batch_sz):
+                sub = torch.cat(my_tiles[s:s + batch_sz], dim=0).contiguous()
+                decoded_parts.append(vae.decoder(vae.post_quant_conv(sub)))
+            local_stack = torch.cat(decoded_parts, dim=0).contiguous()
+
+            if rank == 0:
+                gathered = [torch.empty_like(local_stack) for _ in range(world)]
+                gathered[0].copy_(local_stack)
+                reqs = [dist.irecv(gathered[r], src=r, group=group) for r in range(1, world)]
+                for req in reqs:
+                    req.wait()
+                flat = [g[k:k+1] for g in gathered for k in range(per_rank)][:total_tasks]
+                for c_off in range(len(p_idxs)):
+                    clip_tiles = flat[c_off * num_tiles:(c_off + 1) * num_tiles]
+                    rows = [clip_tiles[s:s + len(x_pos)] for s in range(0, num_tiles, len(x_pos))]
+                    clip = vae._stitch_tiles(rows, yo, xo)
+                    for part in range(int(drop > 0) + 1):
+                        chunk = clip[:, :, part * chunk_frames:(part + 1) * chunk_frames]
+                        chunk = chunk[:, :, vae.frame_pre_padding:]
+                        if part:
+                            overlap = chunk
+                            continue
+                        if overlap is not None:
+                            chunk = vae._blend(overlap, chunk, vae.frame_overlap, dim=-3)
+                        frames = min(chunk.shape[2], max(0, remaining))
+                        if frames:
+                            yield (chunk[:, :, :frames].float() * p_std + p_mean).clamp(0, 1)
+                            remaining -= frames
+            else:
+                dist.send(local_stack, dst=0, group=group)
+                for _ in p_idxs:
+                    yield None
+        if rank == 0 and overlap is not None and remaining > 0:
+            frames = min(overlap.shape[2], remaining)
+            if frames:
+                yield (overlap[:, :, :frames].float() * p_std + p_mean).clamp(0, 1)
+                remaining -= frames
+        if rank == 0 and remaining > 0:
+            raise RuntimeError("H3 VAE decoder output does not match its temporal geometry")
+
+    def _chunks(self, latent, *, owner_only=False):
         mean = torch.tensor(self.vae.config.latents_mean, device=latent.device).view(1, -1, 1, 1, 1)
         std = torch.tensor(self.vae.config.latents_std, device=latent.device).view(1, -1, 1, 1, 1)
         z = latent * std + mean
         parameter = next(self.vae.decoder.parameters(), None)
         if parameter is not None:
             z = z.to(parameter.dtype)
+        if (owner_only and os.environ.get("H3_VAE_BATCH_TILES", "0") == "1"
+                and self.group is not None and dist.get_world_size(self.group) > 1
+                and self.vae.use_tiling and z.shape[0] == 1):
+            ratio = self.vae.spatial_compression_ratio
+            _, hs, _ = self.vae._split_tiles(z.shape[-2] * ratio, self.vae.tile_sample_min_height, self.vae.tile_sample_min_overlap_height)
+            _, ws, _ = self.vae._split_tiles(z.shape[-1] * ratio, self.vae.tile_sample_min_width, self.vae.tile_sample_min_overlap_width)
+            if len(set(hs)) == 1 and len(set(ws)) == 1:
+                yield from self._chunks_batched_tiles(z)
+                return
         decode_clip = lambda value: decode_spatial_tiles(self.vae, value, self.group)
         for chunk in iter_h3_decode_chunks(self.vae, z, decode_clip):
             mean = chunk.new_tensor(self.pixel_mean, dtype=torch.float32).view(1, -1, 1, 1, 1)
@@ -792,7 +882,7 @@ class H3StreamVAE:
         error = None
         # After a consumer failure, finish every decode collective before
         # reporting it, so peer ranks cannot get stuck in the next tile gather.
-        for frames in self._chunks(latent):
+        for frames in self._chunks(latent, owner_only=True):
             if self.owns_chunk_output and error is None:
                 try:
                     on_chunk(frames)
@@ -838,6 +928,22 @@ class H3StreamDecoder:
         if self.decoder_resident:
             vae.post_quant_conv.to(self.device)
             vae.decoder.to(self.device)
+            if self.device.type == "npu" and fp16_linears and os.environ.get("H3_VAE_BATCH_TILES", "0") == "1":
+                import torch_npu
+                prev_allow = getattr(torch.npu.config, "allow_internal_format", False)
+                nz_cnt = 0
+                try:
+                    torch.npu.config.allow_internal_format = True
+                    for m in vae.decoder.modules():
+                        if isinstance(m, torch.nn.Linear) and m.weight.dtype == torch.float16:
+                            m.weight = torch.nn.Parameter(
+                                torch_npu.npu_format_cast(m.weight.data.contiguous(), 29),
+                                requires_grad=False,
+                            )
+                            nz_cnt += 1
+                finally:
+                    torch.npu.config.allow_internal_format = prev_allow
+                logger.info("H3_VAE_BATCH_TILES=1: converted %d FP16 decoder Linear weights to FRACTAL_NZ on %s", nz_cnt, self.device)
             self.group = None
             logger.info("H3_VAE_DECODER_RESIDENT=1: keeping video VAE decoder resident on %s", self.device)
         else:

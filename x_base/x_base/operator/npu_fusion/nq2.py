@@ -24,3 +24,14 @@ def norm_affine_quant(x, weight, scale, shift, indices, *, eps=1e-5, blocks=40, 
         _paths[cached] = path
     ns = torch.ops.h3_phaa_nq2_cached if cached else torch.ops.h3_phaa_nq2
     return ns.fused(x, weight, scale, shift, indices, eps, blocks)
+
+
+def residual_norm_affine_quant(x, branch, gate, weight, scale, shift, indices, *, eps=1e-5, blocks=40, cached=True):
+    if any(v.requires_grad for v in [x, branch, gate, weight, scale, shift]):
+        raise ValueError("Experimental inference only; detach parameters explicitly")
+    if cached not in _paths:
+        path = library_path(cached)
+        load_library(str(path))
+        _paths[cached] = path
+    ns = torch.ops.h3_phaa_nq2_cached if cached else torch.ops.h3_phaa_nq2
+    return ns.residual_fused(x, branch, gate, weight, scale, shift, indices, eps, blocks)

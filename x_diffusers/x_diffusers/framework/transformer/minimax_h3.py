@@ -109,6 +109,12 @@ def _h3_feed_forward(model, block, x, scale, shift, indices):
 
 def _h3_project_qkv(attn, value):
     model = _h3_model(attn)
+    if isinstance(value, QuantizedRows):
+        layers = [getattr(attn, name, None) for name in ("to_q", "to_k", "to_v")]
+        result = tuple(quant_matmul(value.q, value.scale, layer, value.shape) for layer in layers)
+        if _h3_enabled(model, "shared_qkv"):
+            model._h3_fusion_diagnostics.hit("shared_qkv", f"shape={tuple(value.shape)}")
+        return result
     if not _h3_enabled(model, "shared_qkv"):
         return None
     layers = [getattr(attn, name, None) for name in ("to_q", "to_k", "to_v")]
@@ -2600,6 +2606,41 @@ def _project_modalities(
     return video_embeds, audio_embeds, text_embeds
 
 
+def _can_run_fused_residual_norm_chain(model, hidden_states, adaln_indices):
+    if (os.environ.get("H3_FUSED_RESIDUAL_NORM", "0") != "1"
+            or torch.is_grad_enabled() or model.training
+            or getattr(model, "peft_config", None)
+            or not _h3_enabled(model, "norm_quant")
+            or not _h3_enabled(model, "gate_residual")
+            or not tensors_ok(hidden_states) or hidden_states.ndim != 3
+            or not (0 < hidden_states.shape[-1] <= caps.NORM_MAX_WIDTH)
+            or hidden_states.stride(-1) != 1 or any(s < 0 for s in hidden_states.stride())
+            or adaln_indices.dtype != torch.int64 or adaln_indices.device != hidden_states.device
+            or adaln_indices.shape != (hidden_states.shape[1],) or not adaln_indices.is_contiguous()):
+        return None
+    kernel = model._h3_fusion_kernels.get("norm_quant", hidden_states)
+    if kernel is None or not hasattr(kernel, "residual_norm_affine_quant"):
+        return None
+    H = hidden_states.shape[-1]
+    dev = hidden_states.device
+    for block in model.transformer_blocks:
+        if (type(block) is not MiniMaxH3TransformerBlock or block.training or not no_hooks(block)
+                or type(block.norm1) is not torch.nn.RMSNorm or not no_hooks(block.norm1)
+                or type(block.norm2) is not torch.nn.RMSNorm or not no_hooks(block.norm2)
+                or block.norm1.weight is None or block.norm2.weight is None
+                or block.norm1.weight.shape != (H,) or block.norm2.weight.shape != (H,)
+                or block.norm1.weight.device != dev or block.norm2.weight.device != dev
+                or not block.norm1.weight.is_contiguous() or not block.norm2.weight.is_contiguous()
+                or block.norm1.eps is None or block.norm2.eps is None
+                or not (0 < block.norm1.eps < 1) or not (0 < block.norm2.eps < 1)
+                or getattr(block.attn, "fused_projections", False)
+                or not all(quant_linear(getattr(block.attn, n, None), H, dev) for n in ("to_q", "to_k", "to_v"))
+                or not _h3_ffn_layout(block.ff)
+                or not quant_linear(block.ff.net[0].proj, H, dev)):
+            return None
+    return kernel
+
+
 def _run_transformer_blocks(
     self,
     hidden_states: torch.Tensor,
@@ -2609,6 +2650,47 @@ def _run_transformer_blocks(
     attention_mask: Optional[torch.Tensor],
 ) -> torch.Tensor:
     """Run transformer blocks with optional gradient checkpointing."""
+    kernel = _can_run_fused_residual_norm_chain(self, hidden_states, adaln_indices)
+    if kernel is not None and len(self.transformer_blocks) > 0:
+        blocks = self.transformer_blocks
+        n_blocks = len(blocks)
+        shape = hidden_states.shape
+        if not getattr(self, "_h3_logged_res_norm_chain", False):
+            self._h3_logged_res_norm_chain = True
+            logger.info("H3_FUSED_RESIDUAL_NORM_ACTIVE: blocks=%d shape=%s", n_blocks, tuple(shape))
+        shift, scale, gate, shiftf, scalef, gatef = blocks[0].adaln_proj(temb)
+        q1, s1 = kernel.norm_affine_quant(
+            hidden_states, blocks[0].norm1.weight.detach(),
+            scale.detach(), shift.detach(), adaln_indices,
+            eps=blocks[0].norm1.eps, cached=True,
+        )
+        n_in = QuantizedRows(q1, s1, shape)
+        for i in range(n_blocks):
+            block = blocks[i]
+            branch_attn = block.attn(n_in, rotary_emb, attention_mask)
+            residual, q2, s2 = kernel.residual_norm_affine_quant(
+                hidden_states, branch_attn, gate.detach(),
+                block.norm2.weight.detach(), scalef.detach(), shiftf.detach(),
+                adaln_indices, eps=block.norm2.eps, cached=True,
+            )
+            u = quant_matmul(q2, s2, block.ff.net[0].proj, shape)
+            branch_ffn = _h3_from_projected(self, block.ff, u)
+            if i + 1 < n_blocks:
+                nxt = blocks[i + 1]
+                n_shift, n_scale, n_gate, n_shiftf, n_scalef, n_gatef = nxt.adaln_proj(temb)
+                hidden_states, q1, s1 = kernel.residual_norm_affine_quant(
+                    residual, branch_ffn, gatef.detach(),
+                    nxt.norm1.weight.detach(), n_scale.detach(), n_shift.detach(),
+                    adaln_indices, eps=nxt.norm1.eps, cached=True,
+                )
+                n_in = QuantizedRows(q1, s1, shape)
+                shift, scale, gate, shiftf, scalef, gatef = n_shift, n_scale, n_gate, n_shiftf, n_scalef, n_gatef
+            else:
+                hidden_states = _h3_residual(self, residual, branch_ffn, gatef, adaln_indices)
+        self._h3_fusion_diagnostics.hit("norm_quant", f"fused_chain={n_blocks}")
+        self._h3_fusion_diagnostics.hit("gate_residual", f"fused_chain={n_blocks}")
+        return hidden_states
+
     for block in self.transformer_blocks:
         if torch.is_grad_enabled() and self.gradient_checkpointing:
             hidden_states = self._gradient_checkpointing_func(

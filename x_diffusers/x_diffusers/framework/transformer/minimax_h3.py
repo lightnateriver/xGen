@@ -2524,17 +2524,23 @@ class AscendMiniMaxH3AttnProcessor:
 
                 wv.wait()
                 wq_i.wait()
-                int8_pv_sb = int(os.environ.get("H3_VC_INT8_PV", "0"))
+                _cfg = pool.get("int8pv_cfg")
+                if _cfg is None:
+                    _cfg = (
+                        int(os.environ.get("H3_VC_INT8_PV", "0")),
+                        int(os.environ.get("H3_VC_INT8_PV_MIN_STEP", "0")),
+                        int(os.environ.get("H3_VC_INT8_PV_MAX_STEP", "999")),
+                        int(os.environ.get("H3_VC_INT8_PV_MAX_LAYER", "50")),
+                        int(os.environ.get("H3_VC_INT8_PV_MIN_LAYER", "0")),
+                        int(os.environ.get("H3_VC_INT8_PV_7BIT_MIN_STEP", "999")),
+                        int(os.environ.get("H3_VC_KGROUP", "1")),
+                        int(os.environ.get("H3_VC_KGROUP_MAX_LAYER", "50")),
+                        int(os.environ.get("H3_VC_KGROUP_MIN_STEP", "0")),
+                    )
+                    pool["int8pv_cfg"] = _cfg
+                int8_pv_sb, _min_step, _max_step, _max_layer, _min_layer, _p7_min_step, _k_group, _k_group_max_layer, _k_group_min_step = _cfg
                 _blk_i = getattr(attn, "_block_idx", 0)
                 _step_i = getattr(model, "_h3_step_idx", 0) if model is not None else 0
-                _min_step = int(os.environ.get("H3_VC_INT8_PV_MIN_STEP", "0"))
-                _max_step = int(os.environ.get("H3_VC_INT8_PV_MAX_STEP", "999"))
-                _max_layer = int(os.environ.get("H3_VC_INT8_PV_MAX_LAYER", "50"))
-                _min_layer = int(os.environ.get("H3_VC_INT8_PV_MIN_LAYER", "0"))
-                _p7_min_step = int(os.environ.get("H3_VC_INT8_PV_7BIT_MIN_STEP", "999"))
-                _k_group = int(os.environ.get("H3_VC_KGROUP", "1"))
-                _k_group_max_layer = int(os.environ.get("H3_VC_KGROUP_MAX_LAYER", "50"))
-                _k_group_min_step = int(os.environ.get("H3_VC_KGROUP_MIN_STEP", "0"))
                 use_int8_pv = (
                     int8_pv_sb in (8, 16, 32)
                     and B == 1
@@ -2585,7 +2591,6 @@ class AscendMiniMaxH3AttnProcessor:
                     h_end = h_off + pc
                     coeff_c, rf_c = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, h_off:h_end], ks_h, scale)
                     if use_int8_pv:
-                        rf_c = rf_c.clone()
                         rf_c.reshape(-1)[1:2].copy_(pool["int8pv_magic"])
                     raw_c, st_c = torch.ops.vc_laser_quant_pv_runtime_cores.la(
                         qi_h[:, h_off:h_end], k_h, vh_h[:, h_off:h_end], coeff_c, rf_c, scale, S_real, True,

@@ -41,6 +41,20 @@ def _h3_from_projected(model, ff, u):
     """Consume the actual up-projection width, without fixed B/S/H reshapes."""
     down = ff.net[2]
     if _h3_enabled(model, "swiglu"):
+        _sw_cache = None
+        _sw_key = None
+        if os.environ.get("H3_CACHE_LOCAL_SPAN", "0") == "1" and not torch.is_grad_enabled():
+            _rs = _ROPE_TABLE.get()
+            if _rs is not None and _rs["model"] is model:
+                _sw_cache = _rs.setdefault("swiglu_cache", {})
+                _sw_key = (id(down), u.shape[-1] // 2, u.device)
+                _shit = _sw_cache.get(_sw_key)
+                if (_shit is not None and u.ndim == 3 and u.dtype == torch.bfloat16
+                        and u.stride(-1) == 1 and u.shape[-1] % 2 == 0
+                        and not getattr(torch.nn.modules.module, "_global_forward_hooks", None)
+                        and not getattr(torch.nn.modules.module, "_global_forward_pre_hooks", None)):
+                    q, scale = _shit.swiglu_quantize_reuse(u, tile=4096, blocks=40)
+                    return quant_matmul(q, scale, down, u.shape)
         valid = (tensors_ok(u) and u.ndim == 3 and u.stride(-1) == 1
                  and all(s >= 0 for s in u.stride())
                  and 0 < u.shape[-1] <= 2 * caps.SWIGLU_MAX_INNER and u.shape[-1] % 2 == 0
@@ -48,6 +62,8 @@ def _h3_from_projected(model, ff, u):
         if valid:
             kernel = model._h3_fusion_kernels.get("swiglu", u)
             if kernel is not None:
+                if _sw_cache is not None and _sw_key is not None:
+                    _sw_cache[_sw_key] = kernel
                 q, scale = kernel.swiglu_quantize_reuse(u, tile=4096, blocks=40)
                 result = quant_matmul(q, scale, down, u.shape)
                 model._h3_fusion_diagnostics.hit("swiglu", f"shape={tuple(u.shape)}")
@@ -248,7 +264,8 @@ def _h3_enabled(model, feature):
 @contextmanager
 def h3_inference_context(self):
     """Keep component caches and diagnostics inside the existing request lifetime."""
-    if getattr(self, "_h3_rope_table_enabled", False) is True:
+    if (getattr(self, "_h3_rope_table_enabled", False) is True
+            or os.environ.get("H3_CACHE_LOCAL_SPAN", "0") == "1"):
         with request_rope_table(self), _h3_fusion_context(self):
             yield
     else:
@@ -783,17 +800,36 @@ def prepare_local(model, video, audio, text, positions, text_indices, video_indi
     embeds = project_text(model, text)
     hidden = embeds.new_zeros((embeds.shape[0], span.length, embeds.shape[-1]))
     source, target = txt_src_dst
-    hidden.index_copy_(1, target, embeds.index_select(1, source))
+    if _span_cache is not None and hidden.shape[0] == 1:
+        if source.numel() > 0:
+            hidden[0].index_copy_(0, target, embeds[0].index_select(0, source))
+    else:
+        hidden.index_copy_(1, target, embeds.index_select(1, source))
     del embeds
     for inputs, (source, target), projection in ((video, vid_src_dst, model.proj_in),
                                                  (audio, aud_src_dst, model.audio_proj_in)):
-        local = inputs.index_select(1, source).to(projection.weight.dtype)
-        hidden.index_copy_(1, target, projection(local).to(hidden.dtype))
+        if _span_cache is not None and hidden.shape[0] == 1 and inputs.shape[0] == 1:
+            if source.numel() > 0:
+                local = inputs[0].index_select(0, source).to(projection.weight.dtype)
+                hidden[0].index_copy_(0, target, projection(local).to(hidden.dtype))
+        else:
+            local = inputs.index_select(1, source).to(projection.weight.dtype)
+            hidden.index_copy_(1, target, projection(local).to(hidden.dtype))
     # SP keeps local RoPE; shared TP columns consume the full real sequence.
     shared = getattr(model, '_h3_shared_sequence_exchange', None)
     if shared is not None:
         shared.set_tokens(len(positions))
         rotary = _compute_rope(model, positions)
+    elif _span_cache is not None:
+        _pver = _version(positions)
+        _rhit = _span_cache.get("local_rotary")
+        if (_rhit is not None and _rhit[0] is positions and _pver is not None
+                and _rhit[1] == _pver and _rhit[2] == span and _rhit[3] == len(positions)):
+            _span_cache["_rope_hits"] = _span_cache.get("_rope_hits", 0) + 1
+            rotary = _rhit[4]
+        else:
+            rotary = _compute_rope(model, span.slice_padded(positions))
+            _span_cache["local_rotary"] = (positions, _pver, span, len(positions), rotary)
     else:
         rotary = _compute_rope(model, span.slice_padded(positions))
     return hidden, rotary, span
@@ -2380,13 +2416,13 @@ class AscendMiniMaxH3AttnProcessor:
         use_qk_v2 = os.environ.get("H3_QK_ROPE_V2", "0") == "1" and (Sq % 128) == 0
 
         split_spec = os.environ.get("H3_QUANT_A2A_SPLIT", "").strip()
-        split_pair = None
+        split_chunks = None
         if split_spec and use_qk_v2 and sp_size == 8:
             _sp = [int(x) for x in split_spec.split(",") if x.strip()]
-            if len(_sp) == 2 and _sp[0] > 0 and _sp[1] > 0 and _sp[0] + _sp[1] == P:
-                split_pair = (_sp[0], _sp[1])
+            if len(_sp) in (2, 3) and all(c > 0 for c in _sp) and sum(_sp) == P:
+                split_chunks = tuple(_sp)
 
-        if (split_pair is not None or sq_splits is not None) and use_qk_v2 and sp_size == 8:
+        if (split_chunks is not None or sq_splits is not None) and use_qk_v2 and sp_size == 8:
             is_uneven = sq_splits is not None
             splits = tuple(sq_splits) if is_uneven else (Sq,) * sp_size
             S_padded = sum(splits)
@@ -2398,28 +2434,24 @@ class AscendMiniMaxH3AttnProcessor:
             exts = tuple(s + (((s // 128) * 32 + 127) // 128) for s in splits)
             ext_sq = exts[sp_rank]
             tot_ext = sum(exts)
-            pool_key = (x_q.device.index, sp_size, P, splits, split_pair, "c9", is_uneven)
+            pool_key = (x_q.device.index, sp_size, P, splits, split_chunks, "c10", is_uneven)
             pool = self._quant_a2a_pool.get(pool_key)
             if pool is None:
                 if sp_rank == 0:
                     logger.info(
                         "H3_CYCLE9_PIPE_ACTIVE: uneven=%s splits=%s head_split=%s S_real=%d S_padded=%d",
-                        is_uneven, splits, split_pair, S_real, S_padded,
+                        is_uneven, splits, split_chunks, S_real, S_padded,
                     )
                 def _nd(t):
                     if torch_npu.get_npu_format(t) != 2:
                         t = torch_npu.npu_format_cast(t, 2)
                     return t
                 if not is_uneven:
-                    # Fast uniform hcom_alltoall_ path (no split_sizes -> avoids slow hcom_alltoallv_!)
-                    p1, p2 = split_pair
                     pool = {
                         "vh_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.float16)),
                         "qi_r": _nd(torch.empty((sp_size, P, ext_sq, D), device=x_q.device, dtype=torch.int8)),
-                        "ka_r": _nd(torch.empty((sp_size, p1, ext_sq, D), device=x_q.device, dtype=torch.int8)),
-                        "kb_r": _nd(torch.empty((sp_size, p2, ext_sq, D), device=x_q.device, dtype=torch.int8)),
-                        "oa_r": _nd(torch.empty((sp_size, p1, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
-                        "ob_r": _nd(torch.empty((sp_size, p2, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
+                        "k_r": [_nd(torch.empty((sp_size, pc, ext_sq, D), device=x_q.device, dtype=torch.int8)) for pc in split_chunks],
+                        "o_r": [_nd(torch.empty((sp_size, pc, Sq, D), device=x_q.device, dtype=torch.bfloat16)) for pc in split_chunks],
                     }
                 else:
                     pool = {
@@ -2430,17 +2462,14 @@ class AscendMiniMaxH3AttnProcessor:
                         "q_out": [P * e for e in exts],
                         "q_in": [P * ext_sq] * sp_size,
                     }
-                    if split_pair is not None:
-                        p1, p2 = split_pair
+                    if split_chunks is not None:
                         pool.update({
-                            "ka_r": _nd(torch.empty((p1 * tot_ext, D), device=x_q.device, dtype=torch.int8)),
-                            "kb_r": _nd(torch.empty((p2 * tot_ext, D), device=x_q.device, dtype=torch.int8)),
-                            "oa_r": _nd(torch.empty((sp_size, p1, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
-                            "ob_r": _nd(torch.empty((sp_size, p2, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
-                            "ka_out": [p1 * e for e in exts], "ka_in": [p1 * ext_sq] * sp_size,
-                            "kb_out": [p2 * e for e in exts], "kb_in": [p2 * ext_sq] * sp_size,
-                            "oa_in": [p1 * s for s in splits], "oa_out": [p1 * Sq] * sp_size,
-                            "ob_in": [p2 * s for s in splits], "ob_out": [p2 * Sq] * sp_size,
+                            "k_r": [_nd(torch.empty((pc * tot_ext, D), device=x_q.device, dtype=torch.int8)) for pc in split_chunks],
+                            "o_r": [_nd(torch.empty((sp_size, pc, Sq, D), device=x_q.device, dtype=torch.bfloat16)) for pc in split_chunks],
+                            "k_out": [[pc * e for e in exts] for pc in split_chunks],
+                            "k_in": [[pc * ext_sq] * sp_size for pc in split_chunks],
+                            "o_in": [[pc * s for s in splits] for pc in split_chunks],
+                            "o_out": [[pc * Sq] * sp_size for pc in split_chunks],
                         })
                     else:
                         pool.update({
@@ -2454,125 +2483,111 @@ class AscendMiniMaxH3AttnProcessor:
             sin_c = sin.contiguous()
             scale = 1.0 / math.sqrt(D)
 
+            v = quant_matmul(x_q, x_s, attn.to_v, x_shape).unflatten(-1, (H, D)).contiguous()
+            vh_s = quanta2a_ops.v_pack_bhsd(v, valid_local)
             if not is_uneven:
-                p1, p2 = split_pair
-                v = quant_matmul(x_q, x_s, attn.to_v, x_shape).unflatten(-1, (H, D)).contiguous()
-                vh_s = quanta2a_ops.v_pack_bhsd(v, valid_local)
                 wv = dist.all_to_all_single(pool["vh_r"], vh_s, group=sp_group, async_op=True)
-                del v
+            else:
+                wv = dist.all_to_all_single(pool["vh_r"], vh_s.reshape(-1, D), pool["v_out"], pool["v_in"], group=sp_group, async_op=True)
+            del v
 
-                q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
-                qi_s, _ = quanta2a_ops.qk_single_v2(
-                    q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local,
-                    eps=eps, pack_scale=qk_mode,
-                )
+            q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
+            qi_s, _ = quanta2a_ops.qk_single_v2(
+                q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local,
+                eps=eps, pack_scale=qk_mode,
+            )
+            if not is_uneven:
                 wq_i = dist.all_to_all_single(pool["qi_r"], qi_s.view(sp_size, P, ext_sq, D), group=sp_group, async_op=True)
-                del q
+            else:
+                wq_i = dist.all_to_all_single(pool["qi_r"], qi_s.reshape(-1, D), pool["q_out"], pool["q_in"], group=sp_group, async_op=True)
+            del q
 
-                k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
-                wk_w = attn.norm_k.weight.detach().contiguous()
-                ka_s, _ = quanta2a_ops.qk_single_v2_head_slice(
-                    k, wk_w, cos_c, sin_c, sp_size, 0, p1, valid_local, eps=eps, pack_scale=qk_mode,
-                )
-                wka = dist.all_to_all_single(pool["ka_r"], ka_s, group=sp_group, async_op=True)
-                kb_s, _ = quanta2a_ops.qk_single_v2_head_slice(
-                    k, wk_w, cos_c, sin_c, sp_size, p1, p2, valid_local, eps=eps, pack_scale=qk_mode,
-                )
-                wkb = dist.all_to_all_single(pool["kb_r"], kb_s, group=sp_group, async_op=True)
+            k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
+            wk_w = attn.norm_k.weight.detach().contiguous()
+            if split_chunks is not None:
+                wk_list = []
+                h_off = 0
+                for ci, pc in enumerate(split_chunks):
+                    ks_c, _ = quanta2a_ops.qk_single_v2_head_slice(
+                        k, wk_w, cos_c, sin_c, sp_size, h_off, pc, valid_local, eps=eps, pack_scale=qk_mode,
+                    )
+                    if not is_uneven:
+                        wk_c = dist.all_to_all_single(pool["k_r"][ci], ks_c, group=sp_group, async_op=True)
+                    else:
+                        wk_c = dist.all_to_all_single(
+                            pool["k_r"][ci], ks_c.reshape(-1, D),
+                            pool["k_out"][ci], pool["k_in"][ci], group=sp_group, async_op=True,
+                        )
+                    wk_list.append(wk_c)
+                    h_off += pc
                 del k
 
                 wv.wait()
                 wq_i.wait()
-                qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack(pool["qi_r"], pool["vh_r"], Sq)
-
-                wka.wait()
-                ka_h, ksa_h = quanta2a_ops.post_a2a_unpack_k_pack(pool["ka_r"], Sq)
-                coeff_a, rf_a = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, :p1], ksa_h, scale)
-                raw_a, st_a = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-                    qi_h[:, :p1], ka_h, vh_h[:, :p1], coeff_a, rf_a, scale, S_real, True,
-                )
-                oa_send = quanta2a_ops.finalnorm_o_send(raw_a, st_a, sp_size, Sq)
-                woa = dist.all_to_all_single(pool["oa_r"], oa_send, group=sp_group, async_op=True)
-
-                wkb.wait()
-                kb_h, ksb_h = quanta2a_ops.post_a2a_unpack_k_pack(pool["kb_r"], Sq)
-                coeff_b, rf_b = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, p1:], ksb_h, scale)
-                raw_b, st_b = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-                    qi_h[:, p1:], kb_h, vh_h[:, p1:], coeff_b, rf_b, scale, S_real, True,
-                )
-                ob_send = quanta2a_ops.finalnorm_o_send(raw_b, st_b, sp_size, Sq)
-                dist.all_to_all_single(pool["ob_r"], ob_send, group=sp_group)
-                woa.wait()
-                q_out, s_out = quanta2a_ops.sp8_merge_quant_split(pool["oa_r"], pool["ob_r"])
-            else:
-                v = quant_matmul(x_q, x_s, attn.to_v, x_shape).unflatten(-1, (H, D)).contiguous()
-                vh_s = quanta2a_ops.v_pack_bhsd(v, valid_local)
-                wv = dist.all_to_all_single(pool["vh_r"], vh_s.reshape(-1, D), pool["v_out"], pool["v_in"], group=sp_group, async_op=True)
-                del v
-
-                q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
-                qi_s, _ = quanta2a_ops.qk_single_v2(
-                    q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local,
-                    eps=eps, pack_scale=qk_mode,
-                )
-                wq_i = dist.all_to_all_single(pool["qi_r"], qi_s.reshape(-1, D), pool["q_out"], pool["q_in"], group=sp_group, async_op=True)
-                del q
-
-                k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
-                wk_w = attn.norm_k.weight.detach().contiguous()
-                if split_pair is not None:
-                    p1, p2 = split_pair
-                    ka_s, _ = quanta2a_ops.qk_single_v2_head_slice(
-                        k, wk_w, cos_c, sin_c, sp_size, 0, p1, valid_local, eps=eps, pack_scale=qk_mode,
-                    )
-                    wka = dist.all_to_all_single(pool["ka_r"], ka_s.reshape(-1, D), pool["ka_out"], pool["ka_in"], group=sp_group, async_op=True)
-                    kb_s, _ = quanta2a_ops.qk_single_v2_head_slice(
-                        k, wk_w, cos_c, sin_c, sp_size, p1, p2, valid_local, eps=eps, pack_scale=qk_mode,
-                    )
-                    wkb = dist.all_to_all_single(pool["kb_r"], kb_s.reshape(-1, D), pool["kb_out"], pool["kb_in"], group=sp_group, async_op=True)
-                    del k
-
-                    wv.wait()
-                    wq_i.wait()
-                    qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack_uneven(pool["qi_r"], pool["vh_r"], P, splits)
-
-                    wka.wait()
-                    ka_h, ksa_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["ka_r"], p1, splits)
-                    coeff_a, rf_a = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, :p1], ksa_h, scale)
-                    raw_a, st_a = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-                        qi_h[:, :p1], ka_h, vh_h[:, :p1], coeff_a, rf_a, scale, S_real, True,
-                    )
-                    oa_send = quanta2a_ops.finalnorm_o_send_uneven(raw_a, st_a, splits)
-                    woa = dist.all_to_all_single(pool["oa_r"].view(-1, D), oa_send, pool["oa_out"], pool["oa_in"], group=sp_group, async_op=True)
-
-                    wkb.wait()
-                    kb_h, ksb_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["kb_r"], p2, splits)
-                    coeff_b, rf_b = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, p1:], ksb_h, scale)
-                    raw_b, st_b = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-                        qi_h[:, p1:], kb_h, vh_h[:, p1:], coeff_b, rf_b, scale, S_real, True,
-                    )
-                    ob_send = quanta2a_ops.finalnorm_o_send_uneven(raw_b, st_b, splits)
-                    dist.all_to_all_single(pool["ob_r"].view(-1, D), ob_send, pool["ob_out"], pool["ob_in"], group=sp_group)
-                    woa.wait()
-                    q_out, s_out = quanta2a_ops.sp8_merge_quant_split(pool["oa_r"], pool["ob_r"])
+                if not is_uneven:
+                    qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack(pool["qi_r"], pool["vh_r"], Sq)
                 else:
-                    ki_s, _ = quanta2a_ops.qk_single_v2(
-                        k, wk_w, cos_c, sin_c, valid_local, eps=eps, pack_scale=qk_mode,
-                    )
-                    wki = dist.all_to_all_single(pool["ki_r"], ki_s.reshape(-1, D), pool["q_out"], pool["q_in"], group=sp_group, async_op=True)
-                    del k
-                    wv.wait()
-                    wq_i.wait()
                     qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack_uneven(pool["qi_r"], pool["vh_r"], P, splits)
-                    wki.wait()
-                    ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["ki_r"], P, splits)
-                    coeff, rf = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
-                    raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-                        qi_h, ki_h, vh_h, coeff, rf, scale, S_real, True,
+
+                wo_list = []
+                h_off = 0
+                n_chunks = len(split_chunks)
+                for ci, pc in enumerate(split_chunks):
+                    wk_list[ci].wait()
+                    if not is_uneven:
+                        k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack(pool["k_r"][ci], Sq)
+                    else:
+                        k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["k_r"][ci], pc, splits)
+                    h_end = h_off + pc
+                    coeff_c, rf_c = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, h_off:h_end], ks_h, scale)
+                    raw_c, st_c = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                        qi_h[:, h_off:h_end], k_h, vh_h[:, h_off:h_end], coeff_c, rf_c, scale, S_real, True,
                     )
-                    o_send = quanta2a_ops.finalnorm_o_send_uneven(raw_out, stats, splits)
-                    dist.all_to_all_single(pool["o_r"].view(-1, D), o_send, pool["o_out"], pool["o_in"], group=sp_group)
-                    q_out, s_out = quanta2a_ops.sp8_merge_quant(pool["o_r"])
+                    if not is_uneven:
+                        o_send_c = quanta2a_ops.finalnorm_o_send(raw_c, st_c, sp_size, Sq)
+                        del raw_c, st_c
+                        if ci < n_chunks - 1:
+                            wo_list.append(dist.all_to_all_single(pool["o_r"][ci], o_send_c, group=sp_group, async_op=True))
+                        else:
+                            dist.all_to_all_single(pool["o_r"][ci], o_send_c, group=sp_group)
+                    else:
+                        o_send_c = quanta2a_ops.finalnorm_o_send_uneven(raw_c, st_c, splits)
+                        del raw_c, st_c
+                        if ci < n_chunks - 1:
+                            wo_list.append(dist.all_to_all_single(
+                                pool["o_r"][ci].view(-1, D), o_send_c,
+                                pool["o_out"][ci], pool["o_in"][ci], group=sp_group, async_op=True,
+                            ))
+                        else:
+                            dist.all_to_all_single(
+                                pool["o_r"][ci].view(-1, D), o_send_c,
+                                pool["o_out"][ci], pool["o_in"][ci], group=sp_group,
+                            )
+                    h_off = h_end
+                for wo in wo_list:
+                    wo.wait()
+                if n_chunks == 2:
+                    q_out, s_out = quanta2a_ops.sp8_merge_quant_split(pool["o_r"][0], pool["o_r"][1])
+                else:
+                    q_out, s_out = quanta2a_ops.sp8_merge_quant_split3(pool["o_r"][0], pool["o_r"][1], pool["o_r"][2])
+            else:
+                ki_s, _ = quanta2a_ops.qk_single_v2(
+                    k, wk_w, cos_c, sin_c, valid_local, eps=eps, pack_scale=qk_mode,
+                )
+                wki = dist.all_to_all_single(pool["ki_r"], ki_s.reshape(-1, D), pool["q_out"], pool["q_in"], group=sp_group, async_op=True)
+                del k
+                wv.wait()
+                wq_i.wait()
+                qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack_uneven(pool["qi_r"], pool["vh_r"], P, splits)
+                wki.wait()
+                ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["ki_r"], P, splits)
+                coeff, rf = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
+                raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                    qi_h, ki_h, vh_h, coeff, rf, scale, S_real, True,
+                )
+                o_send = quanta2a_ops.finalnorm_o_send_uneven(raw_out, stats, splits)
+                dist.all_to_all_single(pool["o_r"].view(-1, D), o_send, pool["o_out"], pool["o_in"], group=sp_group)
+                q_out, s_out = quanta2a_ops.sp8_merge_quant(pool["o_r"])
 
             hidden_states = quant_matmul(q_out, s_out, attn.to_out[0], (B, Sq, H * D))
             hidden_states = attn.to_out[1](hidden_states)
@@ -3132,9 +3147,12 @@ def request_rope_table(model):
         _ROPE_TABLE.reset(token)
         model._h3_rope_table_stats = {key: state[key] for key in ("builds", "hits")}
         _sc_hits = state.get("local_span_cache", {}).get("_hits", 0)
+        _lr_hits = state.get("local_span_cache", {}).get("_rope_hits", 0)
         _pm_hits = state.get("pad_mask_hits", 0)
+        _fc_hits = state.get("fused_chain_hits", 0)
         state.clear()
-        logger.info("H3 request RoPE table: %s (span_hits=%d, pad_hits=%d)", model._h3_rope_table_stats, _sc_hits, _pm_hits)
+        logger.info("H3 request RoPE table: %s (span_hits=%d, local_rope_hits=%d, pad_hits=%d, fused_chain_hits=%d)",
+                    model._h3_rope_table_stats, _sc_hits, _lr_hits, _pm_hits, _fc_hits)
 
 
 def _compute_rope(
@@ -3198,11 +3216,22 @@ def _can_run_fused_residual_norm_chain(model, hidden_states, adaln_indices):
             or adaln_indices.dtype != torch.int64 or adaln_indices.device != hidden_states.device
             or adaln_indices.shape != (hidden_states.shape[1],) or not adaln_indices.is_contiguous()):
         return None
+    H = hidden_states.shape[-1]
+    dev = hidden_states.device
+    _rstate = None
+    if os.environ.get("H3_CACHE_LOCAL_SPAN", "0") == "1":
+        _rs = _ROPE_TABLE.get()
+        if _rs is not None and _rs["model"] is model:
+            _rstate = _rs
+            _fc = _rstate.get("fused_chain_cache")
+            if (_fc is not None and _fc[0] == H and _fc[1] == dev
+                    and not getattr(torch.nn.modules.module, "_global_forward_hooks", None)
+                    and not getattr(torch.nn.modules.module, "_global_forward_pre_hooks", None)):
+                _rstate["fused_chain_hits"] = _rstate.get("fused_chain_hits", 0) + 1
+                return _fc[2]
     kernel = model._h3_fusion_kernels.get("norm_quant", hidden_states)
     if kernel is None or not hasattr(kernel, "residual_norm_affine_quant"):
         return None
-    H = hidden_states.shape[-1]
-    dev = hidden_states.device
     for block in model.transformer_blocks:
         if (type(block) is not MiniMaxH3TransformerBlock or block.training or not no_hooks(block)
                 or type(block.norm1) is not torch.nn.RMSNorm or not no_hooks(block.norm1)
@@ -3217,7 +3246,11 @@ def _can_run_fused_residual_norm_chain(model, hidden_states, adaln_indices):
                 or not all(quant_linear(getattr(block.attn, n, None), H, dev) for n in ("to_q", "to_k", "to_v"))
                 or not _h3_ffn_layout(block.ff)
                 or not quant_linear(block.ff.net[0].proj, H, dev)):
+            if _rstate is not None:
+                _rstate["fused_chain_cache"] = (H, dev, None)
             return None
+    if _rstate is not None:
+        _rstate["fused_chain_cache"] = (H, dev, kernel)
     return kernel
 
 

@@ -129,3 +129,8 @@ def sp8_merge_quant_split(o_a, o_b, *, blocks=40):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.sp8_merge_quant_split(o_a, o_b, int(blocks))
 
+
+
+def sp8_merge_quant_split3(o_a, o_b, o_c, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.sp8_merge_quant_split3(o_a, o_b, o_c, int(blocks))

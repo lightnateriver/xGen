@@ -2524,7 +2524,37 @@ class AscendMiniMaxH3AttnProcessor:
 
                 wv.wait()
                 wq_i.wait()
-                if not is_uneven:
+                int8_pv_sb = int(os.environ.get("H3_VC_INT8_PV", "0"))
+                _blk_i = getattr(attn, "_block_idx", 0)
+                _step_i = getattr(model, "_h3_step_idx", 0) if model is not None else 0
+                _min_step = int(os.environ.get("H3_VC_INT8_PV_MIN_STEP", "0"))
+                _max_step = int(os.environ.get("H3_VC_INT8_PV_MAX_STEP", "999"))
+                _max_layer = int(os.environ.get("H3_VC_INT8_PV_MAX_LAYER", "50"))
+                _min_layer = int(os.environ.get("H3_VC_INT8_PV_MIN_LAYER", "0"))
+                use_int8_pv = (
+                    int8_pv_sb in (8, 16, 32)
+                    and B == 1
+                    and S_padded >= 4096
+                    and (S_padded % (int8_pv_sb * 128) == 0)
+                    and (S_padded % 256 == 0)
+                    and (_min_step <= _step_i <= _max_step)
+                    and (_min_layer <= _blk_i < _max_layer)
+                )
+                if use_int8_pv:
+                    i8_key = (int8_pv_sb, S_padded, S_real)
+                    if pool.get("int8pv_key") != i8_key:
+                        import struct as _struct
+                        _magic_f32 = _struct.unpack("<f", _struct.pack("<I", 0x49505600 | int8_pv_sb))[0]
+                        pool["int8pv_key"] = i8_key
+                        pool["int8pv_magic"] = torch.tensor([_magic_f32], dtype=torch.float32, device=x_q.device)
+                        if sp_rank == 0:
+                            logger.info("H3_VC_INT8_PV_ACTIVE: fused=1 sb=%d S_padded=%d S_real=%d P=%d first_step=%d first_layer=%d",
+                                        int8_pv_sb, S_padded, S_real, P, _step_i, _blk_i)
+                    # Single fused Ascend C kernel: Q unpack + Q scale gather + zero-mean INT8 V quant + 128x128 transpose + V5 metadata!
+                    qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_int8v5_uneven(
+                        pool["qi_r"], pool["vh_r"], P, splits, S_real, int8_pv_sb
+                    )
+                elif not is_uneven:
                     qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack(pool["qi_r"], pool["vh_r"], Sq)
                 else:
                     qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack_uneven(pool["qi_r"], pool["vh_r"], P, splits)
@@ -2540,6 +2570,9 @@ class AscendMiniMaxH3AttnProcessor:
                         k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["k_r"][ci], pc, splits)
                     h_end = h_off + pc
                     coeff_c, rf_c = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, h_off:h_end], ks_h, scale)
+                    if use_int8_pv:
+                        rf_c = rf_c.clone()
+                        rf_c.reshape(-1)[1:2].copy_(pool["int8pv_magic"])
                     raw_c, st_c = torch.ops.vc_laser_quant_pv_runtime_cores.la(
                         qi_h[:, h_off:h_end], k_h, vh_h[:, h_off:h_end], coeff_c, rf_c, scale, S_real, True,
                     )
@@ -3424,9 +3457,19 @@ def _mmh3_forward_with_sp(
     if attention_manager.is_rainfusion_attention:
         attention_manager.set_rainfusion_seq_len(sequence_length)
 
-    # Set _block_idx for AdaLN cache lookup
+    # Set _block_idx for AdaLN cache lookup & hybrid INT8-PV step/layer policy (zero NPU sync)
+    _cur_key = getattr(_adaln_cache, "_current_key", None) if _adaln_cache is not None else None
+    if _cur_key is not None:
+        _first_key = getattr(self, "_h3_first_key", None)
+        if _first_key is None or _cur_key == _first_key:
+            self._h3_first_key = _cur_key
+            self._h3_step_idx = 0
+        else:
+            self._h3_step_idx = getattr(self, "_h3_step_idx", 0) + 1
     for i, block in enumerate(self.transformer_blocks):
         block._block_idx = i
+        if hasattr(block, "attn"):
+            block.attn._block_idx = i
 
     # 3. Transformer blocks
     hidden_states = _run_transformer_blocks(

@@ -134,3 +134,10 @@ def sp8_merge_quant_split(o_a, o_b, *, blocks=40):
 def sp8_merge_quant_split3(o_a, o_b, o_c, *, blocks=40):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.sp8_merge_quant_split3(o_a, o_b, o_c, int(blocks))
+
+
+def post_a2a_unpack_vq_int8v5_uneven(qi_r, vh_r, p_heads, sq_splits, s_real, sec_blocks, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.post_a2a_unpack_vq_int8v5_uneven(
+        qi_r, vh_r, int(p_heads), [int(s) for s in sq_splits], int(s_real), int(sec_blocks), int(blocks),
+    )

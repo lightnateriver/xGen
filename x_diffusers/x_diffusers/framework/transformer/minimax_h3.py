@@ -721,13 +721,34 @@ def prepare_local(model, video, audio, text, positions, text_indices, video_indi
     peers = manager.sp_size
     rank = manager.sp_rank if peers > 1 else 0
     span = LocalSpan.for_rank(len(positions), peers, rank)
-    for inputs, indices in ((video,video_indices),(audio,audio_indices),(text,text_indices)):
+    _span_cache = None
+    if os.environ.get("H3_CACHE_LOCAL_SPAN", "0") == "1" and not torch.is_grad_enabled():
+        _rstate = _ROPE_TABLE.get()
+        if _rstate is not None and _rstate["model"] is model:
+            _span_cache = _rstate.setdefault("local_span_cache", {})
+
+    def _cached_span_indices(tag, inputs, indices):
         if indices.ndim != 1 or len(indices) != inputs.shape[1]:
             raise ValueError('H3 packed modality indices must match the input rows')
+        if _span_cache is not None:
+            ver = _version(indices)
+            hit = _span_cache.get(tag)
+            if (hit is not None and hit[0] is indices and ver is not None and hit[1] == ver
+                    and hit[2] == span and hit[3] == len(positions)):
+                _span_cache["_hits"] = _span_cache.get("_hits", 0) + 1
+                return hit[4], hit[5]
         # Filtering to this CP span must not silently discard invalid global
         # indices. On CUDA the assertion does not synchronize valid requests.
         torch._assert_async(((indices >= 0) & (indices < len(positions))).all(),
                             'H3 packed modality index is outside the sequence')
+        src, dst = span.indices(indices)
+        if _span_cache is not None:
+            _span_cache[tag] = (indices, _version(indices), span, len(positions), src, dst)
+        return src, dst
+
+    vid_src_dst = _cached_span_indices("video", video, video_indices)
+    aud_src_dst = _cached_span_indices("audio", audio, audio_indices)
+    txt_src_dst = _cached_span_indices("text", text, text_indices)
     if peers > 1:
         if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers == 8:
             _pad = span.length * peers - len(positions)
@@ -740,12 +761,11 @@ def prepare_local(model, video, audio, text, positions, text_indices, video_indi
 
     embeds = project_text(model, text)
     hidden = embeds.new_zeros((embeds.shape[0], span.length, embeds.shape[-1]))
-    source, target = span.indices(text_indices)
+    source, target = txt_src_dst
     hidden.index_copy_(1, target, embeds.index_select(1, source))
     del embeds
-    for inputs, indices, projection in ((video, video_indices, model.proj_in),
-                                        (audio, audio_indices, model.audio_proj_in)):
-        source, target = span.indices(indices)
+    for inputs, (source, target), projection in ((video, vid_src_dst, model.proj_in),
+                                                 (audio, aud_src_dst, model.audio_proj_in)):
         local = inputs.index_select(1, source).to(projection.weight.dtype)
         hidden.index_copy_(1, target, projection(local).to(hidden.dtype))
     # SP keeps local RoPE; shared TP columns consume the full real sequence.
@@ -2108,6 +2128,61 @@ class AscendMiniMaxH3AttnProcessor:
     ) -> torch.Tensor:
         # --- projections (identical to the upstream processor) ---
         model = _h3_model(attn)
+        parallel_manager = getattr(attn, "parallel_manager", None)
+        sp_size = parallel_manager.sp_size if parallel_manager is not None else 1
+        if (os.environ.get("H3_QUANT_A2A_PIPE", "0") == "1"
+                and os.environ.get("H3_QUANTA2A_FUSED_OPS", "0") == "1"
+                and os.environ.get("H3_QUANT_A2A", "0") == "1"
+                and sp_size == 8 and is_phaa_enabled()
+                and attention_manager.is_vc_attention
+                and attention_mask is None
+                and getattr(attn, "_h3_attention_backend", None) is None
+                and not attn.training and not getattr(attn, "fused_projections", False)
+                and not getattr(model, "peft_config", None)
+                and rotary_emb is not None and len(rotary_emb) == 2
+                and attn.heads == 56
+                and type(attn.norm_q) is torch.nn.RMSNorm and type(attn.norm_k) is torch.nn.RMSNorm
+                and attn.norm_q.weight is not None and attn.norm_k.weight is not None
+                and attn.norm_q.weight.shape == (128,) and attn.norm_k.weight.shape == (128,)):
+            if isinstance(hidden_states, QuantizedRows):
+                _x_shape = hidden_states.shape
+                _x_dev = hidden_states.q.device
+                _in_dim = _x_shape[2] if len(_x_shape) == 3 else -1
+                _qkv_ok = (_x_shape[0] == 1 and len(_x_shape) == 3 and _in_dim > 0
+                           and (_x_shape[1] % 1024) == 0
+                           and getattr(attn.to_q, "out_features", 0) == 7168
+                           and rotary_emb[0].shape == (_x_shape[1], 96) and rotary_emb[0].dtype == torch.float32
+                           and rotary_emb[1].shape == (_x_shape[1], 96) and rotary_emb[1].dtype == torch.float32
+                           and all(quant_linear(getattr(attn, n, None), _in_dim, _x_dev) for n in ("to_q", "to_k", "to_v"))
+                           and quant_linear(attn.to_out[0], 7168, _x_dev))
+                if _qkv_ok:
+                    if _h3_enabled(model, "shared_qkv"):
+                        model._h3_fusion_diagnostics.hit("shared_qkv", f"shape={tuple(_x_shape)}")
+                    if _h3_enabled(model, "rope"):
+                        model._h3_fusion_diagnostics.hit("rope", f"fused_quanta2a_pipe={tuple(_x_shape)}")
+                    return self._run_quant_a2a_vc_pipelined(
+                        attn, hidden_states.q, hidden_states.scale, _x_shape,
+                        rotary_emb[0], rotary_emb[1], parallel_manager.sp_group, sp_size,
+                    )
+            elif (tensors_ok(hidden_states) and hidden_states.ndim == 3
+                  and hidden_states.shape[0] == 1
+                  and (hidden_states.shape[1] % 1024) == 0 and hidden_states.dtype == torch.bfloat16
+                  and getattr(attn.to_q, "out_features", 0) == 7168
+                  and rotary_emb[0].shape == (hidden_states.shape[1], 96) and rotary_emb[0].dtype == torch.float32
+                  and rotary_emb[1].shape == (hidden_states.shape[1], 96) and rotary_emb[1].dtype == torch.float32
+                  and all(quant_linear(getattr(attn, n, None), hidden_states.shape[2], hidden_states.device) for n in ("to_q", "to_k", "to_v"))
+                  and quant_linear(attn.to_out[0], 7168, hidden_states.device)):
+                import torch_npu
+                _xq, _xs = torch_npu.npu_dynamic_quant(hidden_states.reshape(-1, hidden_states.shape[2]))
+                if _h3_enabled(model, "shared_qkv"):
+                    model._h3_fusion_diagnostics.hit("shared_qkv", f"shape={tuple(hidden_states.shape)}")
+                if _h3_enabled(model, "rope"):
+                    model._h3_fusion_diagnostics.hit("rope", f"fused_quanta2a_pipe={tuple(hidden_states.shape)}")
+                return self._run_quant_a2a_vc_pipelined(
+                    attn, _xq, _xs, hidden_states.shape,
+                    rotary_emb[0], rotary_emb[1], parallel_manager.sp_group, sp_size,
+                )
+
         projected = _h3_project_qkv(attn, hidden_states)
         if projected is not None:
             query, key, value = projected
@@ -2249,6 +2324,110 @@ class AscendMiniMaxH3AttnProcessor:
         return hidden_states
 
     _quant_a2a_pool = {}
+
+
+    def _run_quant_a2a_vc_pipelined(self, attn, x_q, x_s, x_shape, cos, sin, sp_group, sp_size):
+        import math
+        import torch_npu
+        import torch.distributed as dist
+        from x_base.operator.npu_fusion import quanta2a_ops
+
+        B, Sq, _ = x_shape
+        H, D = 56, 128
+        P = H // sp_size
+        nb = Sq // 128
+        pad = get_pad("mmh3_seq")
+        S_padded = sp_size * Sq
+        S_real = S_padded - pad
+        sp_rank = dist.get_rank(sp_group)
+        valid_local = max(0, min(Sq, S_real - sp_rank * Sq))
+        eps = float(attn.norm_q.eps if attn.norm_q.eps is not None else 1e-5)
+
+        pool_key = (x_q.device.index, sp_size, P, Sq, D, "pipe")
+        pool = self._quant_a2a_pool.get(pool_key)
+        if pool is None:
+            if sp_rank == 0:
+                logger.info("H3_QUANT_A2A_PIPE_ACTIVE: shape=%s S_real=%d S_padded=%d",
+                            tuple(x_shape), S_real, S_padded)
+            def _nd(t):
+                if torch_npu.get_npu_format(t) != 2:
+                    t = torch_npu.npu_format_cast(t, 2)
+                return t
+            pool = {
+                "qi_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.int8)),
+                "ki_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.int8)),
+                "vh_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.float16)),
+                "qs_r": _nd(torch.empty((sp_size, P, nb), device=x_q.device, dtype=torch.float32)),
+                "ks_r": _nd(torch.empty((sp_size, P, nb), device=x_q.device, dtype=torch.float32)),
+                "o_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
+            }
+            self._quant_a2a_pool[pool_key] = pool
+
+        qi_r, ki_r, vh_r = pool["qi_r"], pool["ki_r"], pool["vh_r"]
+        qs_r, ks_r, o_r = pool["qs_r"], pool["ks_r"], pool["o_r"]
+        cos_c = cos.contiguous()
+        sin_c = sin.contiguous()
+
+        # Stage 1: V projection -> v_pack -> async A2A(V)
+        v = quant_matmul(x_q, x_s, attn.to_v, x_shape).unflatten(-1, (H, D)).contiguous()
+        vh_s = quanta2a_ops.v_pack_bhsd(v, valid_local)
+        wv = dist.all_to_all_single(vh_r, vh_s, group=sp_group, async_op=True)
+        del v
+
+        # Stage 2: Q projection -> QK-Norm+RoPE+INT8 quant (overlapped with A2A(V)) -> async A2A(Q)
+        q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
+        qi_s, qs_s = quanta2a_ops.qk_single_rope_quant(
+            q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local, eps=eps,
+        )
+        wq_i = dist.all_to_all_single(qi_r, qi_s, group=sp_group, async_op=True)
+        wq_s = dist.all_to_all_single(qs_r, qs_s, group=sp_group, async_op=True)
+        del q
+
+        # Stage 3: K projection -> QK-Norm+RoPE+INT8 quant (overlapped with A2A(Q)) -> async A2A(K)
+        k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
+        ki_s, ks_s = quanta2a_ops.qk_single_rope_quant(
+            k, attn.norm_k.weight.detach().contiguous(), cos_c, sin_c, valid_local, eps=eps,
+        )
+        wk_i = dist.all_to_all_single(ki_r, ki_s, group=sp_group, async_op=True)
+        wk_s = dist.all_to_all_single(ks_r, ks_s, group=sp_group, async_op=True)
+        del k
+
+        # Stage 4: Wait V & Q A2A -> unpack V & Q (overlapped with A2A(K))
+        wv.wait()
+        wq_i.wait()
+        wq_s.wait()
+        qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq(qi_r, vh_r, qs_r)
+
+        # Stage 5: Wait K A2A -> unpack K -> VC-Attention (H=7) -> O-A2A -> to_out
+        wk_i.wait()
+        wk_s.wait()
+        ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k(ki_r, ks_r)
+
+        scale = 1.0 / math.sqrt(D)
+        coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
+        raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+            qi_h, ki_h, vh_h, coeff, row_fast, scale, S_real, True,
+        )
+        if os.environ.get("H3_FUSED_FINALNORM_OSEND", "1") == "1" and (Sq % 64) == 0:
+            o_send = quanta2a_ops.finalnorm_o_send(raw_out, stats, sp_size, Sq)
+        else:
+            out = torch.ops.vc_laser_finalnorm_output_pipeline.normalize(raw_out, stats, S_padded, D, 2)
+            o_send = out.view(P, sp_size, Sq, D).transpose(0, 1).contiguous()
+
+        dist.all_to_all_single(o_r, o_send, group=sp_group)
+        q_out, s_out = quanta2a_ops.sp8_merge_quant(o_r)
+        hidden_states = quant_matmul(q_out, s_out, attn.to_out[0], (B, Sq, H * D))
+        hidden_states = attn.to_out[1](hidden_states)
+
+        lag = int(os.environ.get("H3_QUANT_A2A_LAG", "1"))
+        if lag > 0:
+            ev_q = pool.setdefault("ev_ring", [])
+            ev_cur = torch.npu.Event()
+            ev_cur.record()
+            ev_q.append(ev_cur)
+            if len(ev_q) > lag:
+                ev_q.pop(0).synchronize()
+        return hidden_states
 
     def _run_quant_a2a_vc_fused(self, attn, query, key, value, cos, sin, sp_group, sp_size):
         import math
@@ -2599,9 +2778,24 @@ def _prepare_timestep_adaln_mask(
     adaln_indices = timestep_indices * MINIMAX_H3_MODALITY_NUM + token_tags.clamp(min=0)
 
     attention_mask = None
-    is_pad = token_tags < 0
-    if bool(is_pad.any()):
-        attention_mask = is_pad[None, :] == is_pad[:, None]
+    _pad_cached = False
+    if os.environ.get("H3_CACHE_LOCAL_SPAN", "0") == "1" and not torch.is_grad_enabled():
+        _rstate = _ROPE_TABLE.get()
+        if _rstate is not None and _rstate["model"] is self:
+            _pc = _rstate.get("pad_mask_cache")
+            _ver = _version(token_tags)
+            if _pc is not None and _pc[0] is token_tags and _ver is not None and _pc[1] == _ver:
+                attention_mask = _pc[2]
+                _rstate["pad_mask_hits"] = _rstate.get("pad_mask_hits", 0) + 1
+                _pad_cached = True
+    if not _pad_cached:
+        is_pad = token_tags < 0
+        if bool(is_pad.any()):
+            attention_mask = is_pad[None, :] == is_pad[:, None]
+        if os.environ.get("H3_CACHE_LOCAL_SPAN", "0") == "1" and not torch.is_grad_enabled():
+            _rstate = _ROPE_TABLE.get()
+            if _rstate is not None and _rstate["model"] is self:
+                _rstate["pad_mask_cache"] = (token_tags, _version(token_tags), attention_mask)
 
     return temb, adaln_indices, attention_mask
 
@@ -2653,8 +2847,10 @@ def request_rope_table(model):
     finally:
         _ROPE_TABLE.reset(token)
         model._h3_rope_table_stats = {key: state[key] for key in ("builds", "hits")}
+        _sc_hits = state.get("local_span_cache", {}).get("_hits", 0)
+        _pm_hits = state.get("pad_mask_hits", 0)
         state.clear()
-        logger.info("H3 request RoPE table: %s", model._h3_rope_table_stats)
+        logger.info("H3 request RoPE table: %s (span_hits=%d, pad_hits=%d)", model._h3_rope_table_stats, _sc_hits, _pm_hits)
 
 
 def _compute_rope(

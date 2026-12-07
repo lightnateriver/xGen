@@ -53,3 +53,28 @@ def f2bc_fast_res(x, branch, gate, weight, scale, shift, indices, *, eps=1e-5, b
 def swiglu_fast(u, *, tile=4800, blocks=40):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.swiglu_fast(u, int(tile), int(blocks))
+
+
+def vae_qknorm_rope_bnsd(q, k, v, cos, sin, *, eps=1e-5, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.vae_qknorm_rope_bnsd(q, k, v, cos, sin, float(eps), int(blocks))
+
+
+def v_pack_bhsd(v, valid_local, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.v_pack_bhsd(v, int(valid_local), int(blocks))
+
+
+def qk_single_rope_quant(x, w, cos, sin, valid_local, *, eps=1e-5, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.qk_single_rope_quant(x, w, cos, sin, int(valid_local), float(eps), int(blocks))
+
+
+def post_a2a_unpack_vq(qi_r, vh_r, qs_r, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.post_a2a_unpack_vq(qi_r, vh_r, qs_r, int(blocks))
+
+
+def post_a2a_unpack_k(ki_r, ks_r, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.post_a2a_unpack_k(ki_r, ks_r, int(blocks))

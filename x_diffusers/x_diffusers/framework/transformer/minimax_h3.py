@@ -2304,8 +2304,11 @@ class AscendMiniMaxH3AttnProcessor:
         raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
             qi_h, ki_h, vh_h, coeff, row_fast, scale, S_real, True,
         )
-        out = torch.ops.vc_laser_finalnorm_output_pipeline.normalize(raw_out, stats, S_padded, D, 2)
-        o_send = out.view(P, sp_size, Sq, D).transpose(0, 1).contiguous()
+        if os.environ.get("H3_FUSED_FINALNORM_OSEND", "1") == "1" and (Sq % 64) == 0:
+            o_send = quanta2a_ops.finalnorm_o_send(raw_out, stats, sp_size, Sq)
+        else:
+            out = torch.ops.vc_laser_finalnorm_output_pipeline.normalize(raw_out, stats, S_padded, D, 2)
+            o_send = out.view(P, sp_size, Sq, D).transpose(0, 1).contiguous()
 
         dist.all_to_all_single(o_r, o_send, group=sp_group)
         q_out, s_out = quanta2a_ops.sp8_merge_quant(o_r)

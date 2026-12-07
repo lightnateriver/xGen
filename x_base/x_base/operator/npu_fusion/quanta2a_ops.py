@@ -31,3 +31,8 @@ def post_a2a_unpack(qi_r, ki_r, vh_r, qks_r, *, blocks=40):
 def sp8_merge_quant(o_r, *, blocks=40):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.sp8_merge_quant(o_r, int(blocks))
+
+
+def finalnorm_o_send(raw_out, stats, sp_size, sq, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.finalnorm_o_send(raw_out, stats, int(sp_size), int(sq), int(blocks))

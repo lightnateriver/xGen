@@ -61,6 +61,21 @@ class VCAttention:
             return
         self._initialized = True
         try:
+            if os.environ.get("H3_VC_ATTN_OPT", "0") == "1":
+                opt_dir = os.environ.get(
+                    "H3_VC_ATTN_OPT_DIR",
+                    "/workspace/xgen-v071-b3-r2v5-20261207/vc_attn_opt/vc_laser_opt_override",
+                )
+                stock_dir = os.environ.get(
+                    "H3_VC_ATTN_STOCK_DIR",
+                    "/workspace/h3-v06-op-migration-20261112/vendor/build/ascend_expcast_install/1794481753179330398/attention_install/packages/vendors/vc_laser_quant_pv_runtime_cores",
+                )
+                if os.path.isdir(opt_dir):
+                    cur = [p for p in os.environ.get("ASCEND_CUSTOM_OPP_PATH", "").split(os.pathsep) if p]
+                    ordered = [opt_dir, stock_dir] + [p for p in cur if p not in (opt_dir, stock_dir)]
+                    os.environ["ASCEND_CUSTOM_OPP_PATH"] = os.pathsep.join(ordered)
+                    if os.environ.get("RANK", "0") == "0":
+                        LOG.info("[VC_ATTENTION] H3_VC_ATTN_OPT=1 override=%s", opt_dir)
             module = importlib.import_module("vc_attention")
             loaded = module.load_ascend_expcast()
             if not callable(loaded) or loaded.info.get("expcast") is not True:

@@ -1142,7 +1142,7 @@ class H3StreamDecoder:
                     width = int(getattr(infer_info, "save_width", 0) or infer_info.width)
                     if os.environ.get("H3_TILES_MP4_OPT", "0") == "1":
                         _preset = os.environ.get("H3_MP4_PRESET", "veryfast")
-                        _crf = os.environ.get("H3_MP4_CRF", "10")
+                        _crf = os.environ.get("H3_MP4_CRF", "18")
                         _slots = int(os.environ.get("H3_MP4_SLOTS", "4"))
                         _max_bytes = int(os.environ.get("H3_MP4_MAX_PENDING_MB", "512")) * 1024**2
                         session = ChunkedVideoMP4Session(value_range=self.stream.chunk_value_range,

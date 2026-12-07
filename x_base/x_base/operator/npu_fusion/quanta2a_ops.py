@@ -1,4 +1,4 @@
-"""Custom Ascend C kernels for SP8 QuantA2A pre/post attention pipelines."""
+"""Custom Ascend C kernels for SP8 QuantA2A & fast DiT vector pipelines."""
 import os
 from pathlib import Path
 import torch
@@ -36,3 +36,20 @@ def sp8_merge_quant(o_r, *, blocks=40):
 def finalnorm_o_send(raw_out, stats, sp_size, sq, *, blocks=40):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.finalnorm_o_send(raw_out, stats, int(sp_size), int(sq), int(blocks))
+
+
+def f2bc_fast_norm(x, weight, scale, shift, indices, *, eps=1e-5, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.f2bc_fast_norm(x, weight, scale, shift, indices, float(eps), int(blocks))
+
+
+def f2bc_fast_res(x, branch, gate, weight, scale, shift, indices, *, eps=1e-5, blocks=40, flags=0):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.f2bc_fast_res(
+        x, branch, gate, weight, scale, shift, indices, float(eps), int(blocks), int(flags)
+    )
+
+
+def swiglu_fast(u, *, tile=4800, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.swiglu_fast(u, int(tile), int(blocks))

@@ -37,8 +37,12 @@ def swiglu_quantize_vector(u,*,tile=2048,blocks=40,scale_mode=1):
 
 def swiglu_quantize_reuse(u,*,tile=4096,blocks=40,scale_mode=1):
     global _reuse_loaded
+    if u.requires_grad: raise ValueError('Experimental inference-only F1b has no backward')
+    if scale_mode == 1 and os.environ.get("H3_SWIGLU_FAST", "0") == "1" and u.dim() == 3 and u.size(2) <= 28672:
+        from . import quanta2a_ops
+        fast_tile = int(os.environ.get("H3_SWIGLU_FAST_TILE", "4800"))
+        return quanta2a_ops.swiglu_fast(u, tile=fast_tile, blocks=blocks)
     if not _reuse_loaded:
         path=library_path('reuse')
         load_library(str(path)); _reuse_loaded=True; _loaded_paths['reuse']=path
-    if u.requires_grad: raise ValueError('Experimental inference-only F1b has no backward')
     return torch.ops.h3_phaa_fusion_quant_reuse.swiglu_quantize(u,tile,blocks,scale_mode)

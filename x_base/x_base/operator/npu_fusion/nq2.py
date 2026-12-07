@@ -18,6 +18,9 @@ def library_path(cached=False):
 def norm_affine_quant(x, weight, scale, shift, indices, *, eps=1e-5, blocks=40, cached=False):
     if any(v.requires_grad for v in [x, weight, scale, shift]):
         raise ValueError('Experimental inference only; detach parameters explicitly')
+    if cached and os.environ.get("H3_F2BC_FAST", "0") == "1" and x.dim() == 3 and x.size(2) <= 5376:
+        from . import quanta2a_ops
+        return quanta2a_ops.f2bc_fast_norm(x, weight, scale, shift, indices, eps=eps, blocks=blocks)
     if cached not in _paths:
         path = library_path(cached)
         load_library(str(path))
@@ -29,6 +32,12 @@ def norm_affine_quant(x, weight, scale, shift, indices, *, eps=1e-5, blocks=40, 
 def residual_norm_affine_quant(x, branch, gate, weight, scale, shift, indices, *, eps=1e-5, blocks=40, cached=True):
     if any(v.requires_grad for v in [x, branch, gate, weight, scale, shift]):
         raise ValueError("Experimental inference only; detach parameters explicitly")
+    if cached and os.environ.get("H3_F2BC_FAST", "0") == "1" and x.dim() == 3 and x.size(2) <= 5376:
+        from . import quanta2a_ops
+        flags = 1 if os.environ.get("H3_F2BC_FAST_EXACT_RES", "0") == "1" else 0
+        return quanta2a_ops.f2bc_fast_res(
+            x, branch, gate, weight, scale, shift, indices, eps=eps, blocks=blocks, flags=flags
+        )
     if cached not in _paths:
         path = library_path(cached)
         load_library(str(path))

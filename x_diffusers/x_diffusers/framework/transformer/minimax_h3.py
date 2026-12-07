@@ -2531,6 +2531,10 @@ class AscendMiniMaxH3AttnProcessor:
                 _max_step = int(os.environ.get("H3_VC_INT8_PV_MAX_STEP", "999"))
                 _max_layer = int(os.environ.get("H3_VC_INT8_PV_MAX_LAYER", "50"))
                 _min_layer = int(os.environ.get("H3_VC_INT8_PV_MIN_LAYER", "0"))
+                _p7_min_step = int(os.environ.get("H3_VC_INT8_PV_7BIT_MIN_STEP", "999"))
+                _k_group = int(os.environ.get("H3_VC_KGROUP", "1"))
+                _k_group_max_layer = int(os.environ.get("H3_VC_KGROUP_MAX_LAYER", "50"))
+                _k_group_min_step = int(os.environ.get("H3_VC_KGROUP_MIN_STEP", "0"))
                 use_int8_pv = (
                     int8_pv_sb in (8, 16, 32)
                     and B == 1
@@ -2540,19 +2544,27 @@ class AscendMiniMaxH3AttnProcessor:
                     and (_min_step <= _step_i <= _max_step)
                     and (_min_layer <= _blk_i < _max_layer)
                 )
+                use_p7 = use_int8_pv and (_step_i >= _p7_min_step)
+                use_kgroup = (
+                    use_int8_pv and is_uneven and _k_group > 1
+                    and (_blk_i < _k_group_max_layer)
+                    and (_step_i >= _k_group_min_step)
+                )
                 if use_int8_pv:
-                    i8_key = (int8_pv_sb, S_padded, S_real)
+                    _eff_sb = (100 + int8_pv_sb) if use_p7 else int8_pv_sb
+                    _magic_tag = 0x49505700 if use_p7 else 0x49505600
+                    i8_key = (_eff_sb, S_padded, S_real)
                     if pool.get("int8pv_key") != i8_key:
                         import struct as _struct
-                        _magic_f32 = _struct.unpack("<f", _struct.pack("<I", 0x49505600 | int8_pv_sb))[0]
+                        _magic_f32 = _struct.unpack("<f", _struct.pack("<I", _magic_tag | int8_pv_sb))[0]
                         pool["int8pv_key"] = i8_key
                         pool["int8pv_magic"] = torch.tensor([_magic_f32], dtype=torch.float32, device=x_q.device)
                         if sp_rank == 0:
-                            logger.info("H3_VC_INT8_PV_ACTIVE: fused=1 sb=%d S_padded=%d S_real=%d P=%d first_step=%d first_layer=%d",
-                                        int8_pv_sb, S_padded, S_real, P, _step_i, _blk_i)
-                    # Single fused Ascend C kernel: Q unpack + Q scale gather + zero-mean INT8 V quant + 128x128 transpose + V5 metadata!
+                            logger.info("H3_VC_INT8_PV_ACTIVE: fused=1 sb=%d p7=%d kg=%d S_padded=%d S_real=%d P=%d first_step=%d first_layer=%d",
+                                        int8_pv_sb, int(use_p7), _k_group if use_kgroup else 1, S_padded, S_real, P, _step_i, _blk_i)
+                    # Single fused Ascend C kernel: Q unpack + Q scale gather + zero-mean INT8 V quant + 128x128 transpose + V5/V6 metadata!
                     qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_int8v5_uneven(
-                        pool["qi_r"], pool["vh_r"], P, splits, S_real, int8_pv_sb
+                        pool["qi_r"], pool["vh_r"], P, splits, S_real, _eff_sb
                     )
                 elif not is_uneven:
                     qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack(pool["qi_r"], pool["vh_r"], Sq)
@@ -2566,6 +2578,8 @@ class AscendMiniMaxH3AttnProcessor:
                     wk_list[ci].wait()
                     if not is_uneven:
                         k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack(pool["k_r"][ci], Sq)
+                    elif use_kgroup:
+                        k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_kgroup_uneven(pool["k_r"][ci], pc, splits, _k_group)
                     else:
                         k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["k_r"][ci], pc, splits)
                     h_end = h_off + pc

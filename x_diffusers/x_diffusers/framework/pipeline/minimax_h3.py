@@ -628,6 +628,63 @@ class ConditionOverlap:
             MiniMaxH3Ref2VATextEncoderStep as Text,
             MiniMaxH3Ref2VAReferenceEncoderStep as Reference,
         )
+        from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+            MiniMaxH3PrepareConditionLatentsStep as _CondLatStep,
+            MiniMaxH3PrepareLatentsStep as _LatStep,
+            patchify_video_latents as _patchify_vid,
+        )
+        if not getattr(_CondLatStep, "_h3_predraw_patched", False):
+            _orig_cond_call = _CondLatStep.__call__
+            def _fast_cond_call(step_self, comps, st):
+                pd = getattr(comps, "_h3_predrawn_noise", None)
+                if pd is None or pd.get("cond") is None:
+                    return _orig_cond_call(step_self, comps, st)
+                bs = step_self.get_block_state(st)
+                if len(bs.condition_latents) != len(pd["cond"]) or any(
+                    tuple(c.shape) != tuple(n.shape) for c, n in zip(bs.condition_latents, pd["cond"])
+                ):
+                    comps._h3_predrawn_noise = None
+                    return _orig_cond_call(step_self, comps, st)
+                import torch
+                dev = comps._execution_device
+                ps = comps.patch_size
+                c_noises = pd.pop("cond")
+                packed = []
+                for condition, noise_cpu in zip(bs.condition_latents, c_noises):
+                    noised = comps.scheduler.scale_noise(condition.to(dev), comps.keyframe_noise_aug, noise_cpu.to(dev, non_blocking=True))
+                    packed.append(_patchify_vid(noised, ps))
+                bs.condition_rows = torch.cat(packed)
+                if bs.condition_rows.shape[0] != bs.num_condition_video_rows:
+                    raise ValueError(f"Condition rows mismatch: {bs.condition_rows.shape[0]} vs {bs.num_condition_video_rows}")
+                step_self.set_block_state(st, bs)
+                return comps, st
+            _CondLatStep.__call__ = _fast_cond_call
+            _CondLatStep._h3_predraw_patched = True
+
+            _orig_lat_call = _LatStep.__call__
+            def _fast_lat_call(step_self, comps, st):
+                pd = getattr(comps, "_h3_predrawn_noise", None)
+                if pd is None or pd.get("vid") is None or pd.get("aud") is None:
+                    return _orig_lat_call(step_self, comps, st)
+                comps._h3_predrawn_noise = None
+                bs = step_self.get_block_state(st)
+                if bs.latents is not None or bs.audio_latents is not None:
+                    return _orig_lat_call(step_self, comps, st)
+                import torch
+                dev = comps._execution_device
+                ps = comps.patch_size
+                v_n = pd["vid"]
+                a_n = pd["aud"]
+                exp_v = (1, comps.vae_latent_channels, bs.num_latent_frames, bs.latent_height, bs.latent_width)
+                exp_a = (bs.num_audio_latents * comps.audio_channels, comps.audio_latent_channels)
+                if tuple(v_n.shape) != exp_v or tuple(a_n.shape) != exp_a:
+                    return _orig_lat_call(step_self, comps, st)
+                bs.latents = _patchify_vid(v_n.to(dev, torch.float32, non_blocking=True), ps)
+                bs.audio_latents = a_n.to(dev, torch.float32, non_blocking=True)
+                step_self.set_block_state(st, bs)
+                return comps, st
+            _LatStep.__call__ = _fast_lat_call
+            _LatStep._h3_predraw_patched = True
 
         owner = self
 
@@ -719,6 +776,45 @@ class ConditionOverlap:
                 vae._h3_overlap_transport = previous
             self.metrics["reference_wall_s"] = time.perf_counter() - started
 
+    def _submit_predraw_noise(self, components, state, refs):
+        import torch
+        from diffusers.utils.torch_utils import randn_tensor
+        from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+            audio_latent_num_frames,
+            video_latent_num_frames,
+        )
+        gen = state.get("generator")
+        height = state.get("height")
+        width = state.get("width")
+        num_frames = state.get("num_frames")
+        ratio = components.vae_spatial_compression_ratio
+        v_ch = components.vae_latent_channels
+        a_ch = components.audio_latent_channels
+        a_channels = components.audio_channels
+        num_lat_frames = video_latent_num_frames(
+            num_frames, components.vae_frames_per_chunk, components.vae_latents_per_chunk
+        )
+        lat_h = height // ratio
+        lat_w = width // ratio
+        num_aud_lat = audio_latent_num_frames(num_frames)
+        cond_shapes = [
+            (1, v_ch, 1, ref.image.size[1] // ratio, ref.image.size[0] // ratio)
+            for ref in refs
+        ]
+        vid_shape = (1, v_ch, num_lat_frames, lat_h, lat_w)
+        aud_shape = (num_aud_lat * a_channels, a_ch)
+        def _draw():
+            c_noises = [
+                randn_tensor(sh, generator=gen, device="cpu", dtype=torch.float32)
+                for sh in cond_shapes
+            ]
+            v_noise = randn_tensor(vid_shape, generator=gen, device="cpu", dtype=torch.float32)
+            a_noise = randn_tensor(aud_shape, generator=gen, device="cpu", dtype=torch.float32)
+            return {"cond": c_noises, "vid": v_noise, "aud": a_noise}
+        if not hasattr(self, "_noise_pool") or self._noise_pool is None:
+            self._noise_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="h3-noise")
+        return self._noise_pool.submit(_draw)
+
     def text(self, original, components, state):
         import torch
         import torch.distributed as dist
@@ -733,6 +829,15 @@ class ConditionOverlap:
         shadow = type(state)(
             values=dict(state.values), kwargs_mapping=deepcopy(state.kwargs_mapping)
         )
+        self._noise_future = None
+        if (
+            os.environ.get("H3_PREPARE_LATENTS_OVERLAP", "0") == "1"
+            and state.get("latents") is None
+            and state.get("audio_latents") is None
+            and state.get("generator") is not None
+            and all(getattr(ref, "kind", None) == "image" and hasattr(ref, "image") for ref in refs)
+        ):
+            self._noise_future = self._submit_predraw_noise(components, state, refs)
         self.stream.wait_stream(self.accelerator.current_stream(self.device))
         self.future = self.pool.submit(
             self._run_reference, components, shadow, torch.is_inference_mode_enabled()
@@ -765,6 +870,10 @@ class ConditionOverlap:
         block.condition_latents = shadow.get("condition_latents")
         block.audio_condition_latents = shadow.get("audio_condition_latents")
         original.set_block_state(state, block)
+        nf = getattr(self, "_noise_future", None)
+        if nf is not None:
+            self._noise_future = None
+            components._h3_predrawn_noise = nf.result(timeout=self.timeout)
         self.metrics["joined"] += 1
         self.metrics["join_wait_s"] = time.perf_counter() - started
         return components, state

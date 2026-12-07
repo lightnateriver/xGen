@@ -78,3 +78,19 @@ def post_a2a_unpack_vq(qi_r, vh_r, qs_r, *, blocks=40):
 def post_a2a_unpack_k(ki_r, ks_r, *, blocks=40):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.post_a2a_unpack_k(ki_r, ks_r, int(blocks))
+
+
+
+def qk_single_v2(x, w, cos, sin, valid_local, *, eps=1e-5, pack_scale=0, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.qk_single_v2(x, w, cos, sin, int(valid_local), float(eps), int(pack_scale), int(blocks))
+
+
+def post_a2a_unpack_vq_pack(qi_r, vh_r, sq, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.post_a2a_unpack_vq_pack(qi_r, vh_r, int(sq), int(blocks))
+
+
+def post_a2a_unpack_k_pack(ki_r, sq, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.post_a2a_unpack_k_pack(ki_r, int(sq), int(blocks))

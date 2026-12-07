@@ -2343,28 +2343,34 @@ class AscendMiniMaxH3AttnProcessor:
         valid_local = max(0, min(Sq, S_real - sp_rank * Sq))
         eps = float(attn.norm_q.eps if attn.norm_q.eps is not None else 1e-5)
 
-        pool_key = (x_q.device.index, sp_size, P, Sq, D, "pipe")
+        use_qk_v2 = os.environ.get("H3_QK_ROPE_V2", "0") == "1" and (Sq % 128) == 0
+        scale_rows = ((nb * 32 + 127) // 128) if use_qk_v2 else 0
+        ext_sq = Sq + scale_rows
+        pool_key = (x_q.device.index, sp_size, P, Sq, D, "pipe", use_qk_v2)
         pool = self._quant_a2a_pool.get(pool_key)
         if pool is None:
             if sp_rank == 0:
-                logger.info("H3_QUANT_A2A_PIPE_ACTIVE: shape=%s S_real=%d S_padded=%d",
-                            tuple(x_shape), S_real, S_padded)
+                logger.info("H3_QUANT_A2A_PIPE_ACTIVE: shape=%s S_real=%d S_padded=%d qk_v2=%s",
+                            tuple(x_shape), S_real, S_padded, use_qk_v2)
+                if use_qk_v2:
+                    logger.info("H3_QK_ROPE_V2_ACTIVE: shape=%s ext_sq=%d S_real=%d S_padded=%d",
+                                tuple(x_shape), ext_sq, S_real, S_padded)
             def _nd(t):
                 if torch_npu.get_npu_format(t) != 2:
                     t = torch_npu.npu_format_cast(t, 2)
                 return t
             pool = {
-                "qi_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.int8)),
-                "ki_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.int8)),
+                "qi_r": _nd(torch.empty((sp_size, P, ext_sq, D), device=x_q.device, dtype=torch.int8)),
+                "ki_r": _nd(torch.empty((sp_size, P, ext_sq, D), device=x_q.device, dtype=torch.int8)),
                 "vh_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.float16)),
-                "qs_r": _nd(torch.empty((sp_size, P, nb), device=x_q.device, dtype=torch.float32)),
-                "ks_r": _nd(torch.empty((sp_size, P, nb), device=x_q.device, dtype=torch.float32)),
                 "o_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
             }
+            if not use_qk_v2:
+                pool["qs_r"] = _nd(torch.empty((sp_size, P, nb), device=x_q.device, dtype=torch.float32))
+                pool["ks_r"] = _nd(torch.empty((sp_size, P, nb), device=x_q.device, dtype=torch.float32))
             self._quant_a2a_pool[pool_key] = pool
 
-        qi_r, ki_r, vh_r = pool["qi_r"], pool["ki_r"], pool["vh_r"]
-        qs_r, ks_r, o_r = pool["qs_r"], pool["ks_r"], pool["o_r"]
+        qi_r, ki_r, vh_r, o_r = pool["qi_r"], pool["ki_r"], pool["vh_r"], pool["o_r"]
         cos_c = cos.contiguous()
         sin_c = sin.contiguous()
 
@@ -2374,34 +2380,64 @@ class AscendMiniMaxH3AttnProcessor:
         wv = dist.all_to_all_single(vh_r, vh_s, group=sp_group, async_op=True)
         del v
 
-        # Stage 2: Q projection -> QK-Norm+RoPE+INT8 quant (overlapped with A2A(V)) -> async A2A(Q)
-        q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
-        qi_s, qs_s = quanta2a_ops.qk_single_rope_quant(
-            q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local, eps=eps,
-        )
-        wq_i = dist.all_to_all_single(qi_r, qi_s, group=sp_group, async_op=True)
-        wq_s = dist.all_to_all_single(qs_r, qs_s, group=sp_group, async_op=True)
-        del q
+        if use_qk_v2:
+            qk_mode = int(os.environ.get("H3_QK_ROPE_V2_MODE", "5"))
+            # Stage 2: Q projection -> QK-Norm+RoPE+INT8+32B-packed-scale -> single async A2A(Q)
+            q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
+            qi_s, _ = quanta2a_ops.qk_single_v2(
+                q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local,
+                eps=eps, pack_scale=qk_mode,
+            )
+            wq_i = dist.all_to_all_single(qi_r, qi_s.view(sp_size, P, ext_sq, D), group=sp_group, async_op=True)
+            del q
 
-        # Stage 3: K projection -> QK-Norm+RoPE+INT8 quant (overlapped with A2A(Q)) -> async A2A(K)
-        k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
-        ki_s, ks_s = quanta2a_ops.qk_single_rope_quant(
-            k, attn.norm_k.weight.detach().contiguous(), cos_c, sin_c, valid_local, eps=eps,
-        )
-        wk_i = dist.all_to_all_single(ki_r, ki_s, group=sp_group, async_op=True)
-        wk_s = dist.all_to_all_single(ks_r, ks_s, group=sp_group, async_op=True)
-        del k
+            # Stage 3: K projection -> QK-Norm+RoPE+INT8+32B-packed-scale -> single async A2A(K)
+            k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
+            ki_s, _ = quanta2a_ops.qk_single_v2(
+                k, attn.norm_k.weight.detach().contiguous(), cos_c, sin_c, valid_local,
+                eps=eps, pack_scale=qk_mode,
+            )
+            wk_i = dist.all_to_all_single(ki_r, ki_s.view(sp_size, P, ext_sq, D), group=sp_group, async_op=True)
+            del k
 
-        # Stage 4: Wait V & Q A2A -> unpack V & Q (overlapped with A2A(K))
-        wv.wait()
-        wq_i.wait()
-        wq_s.wait()
-        qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq(qi_r, vh_r, qs_r)
+            # Stage 4: Wait V & Q A2A -> unpack V & packed Q (overlapped with A2A(K))
+            wv.wait()
+            wq_i.wait()
+            qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack(qi_r, vh_r, Sq)
 
-        # Stage 5: Wait K A2A -> unpack K -> VC-Attention (H=7) -> O-A2A -> to_out
-        wk_i.wait()
-        wk_s.wait()
-        ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k(ki_r, ks_r)
+            # Stage 5: Wait K A2A -> unpack packed K -> VC-Attention (H=7) -> O-A2A -> to_out
+            wk_i.wait()
+            ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack(ki_r, Sq)
+        else:
+            qs_r, ks_r = pool["qs_r"], pool["ks_r"]
+            # Stage 2: Q projection -> QK-Norm+RoPE+INT8 quant (overlapped with A2A(V)) -> async A2A(Q)
+            q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
+            qi_s, qs_s = quanta2a_ops.qk_single_rope_quant(
+                q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local, eps=eps,
+            )
+            wq_i = dist.all_to_all_single(qi_r, qi_s, group=sp_group, async_op=True)
+            wq_s = dist.all_to_all_single(qs_r, qs_s, group=sp_group, async_op=True)
+            del q
+
+            # Stage 3: K projection -> QK-Norm+RoPE+INT8 quant (overlapped with A2A(Q)) -> async A2A(K)
+            k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
+            ki_s, ks_s = quanta2a_ops.qk_single_rope_quant(
+                k, attn.norm_k.weight.detach().contiguous(), cos_c, sin_c, valid_local, eps=eps,
+            )
+            wk_i = dist.all_to_all_single(ki_r, ki_s, group=sp_group, async_op=True)
+            wk_s = dist.all_to_all_single(ks_r, ks_s, group=sp_group, async_op=True)
+            del k
+
+            # Stage 4: Wait V & Q A2A -> unpack V & Q (overlapped with A2A(K))
+            wv.wait()
+            wq_i.wait()
+            wq_s.wait()
+            qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq(qi_r, vh_r, qs_r)
+
+            # Stage 5: Wait K A2A -> unpack K -> VC-Attention (H=7) -> O-A2A -> to_out
+            wk_i.wait()
+            wk_s.wait()
+            ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k(ki_r, ks_r)
 
         scale = 1.0 / math.sqrt(D)
         coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)

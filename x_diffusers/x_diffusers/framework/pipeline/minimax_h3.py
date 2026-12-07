@@ -332,14 +332,88 @@ class H3ReferenceSetupStep(MiniMaxH3Ref2VASetupStep):
         return MiniMaxH3AudioReference(audio=audio, sample_rate=rate)
 
 
+def _make_fast_set_timesteps_step():
+    import struct
+    from diffusers.modular_pipelines.minimax_h3.before_denoise import MiniMaxH3SetTimestepsStep
+
+    class H3FastSetTimestepsStep(MiniMaxH3SetTimestepsStep):
+        @torch.no_grad()
+        def __call__(self, components, state):
+            if os.environ.get("H3_FAST_TIMESTEPS", "0") != "1":
+                return super().__call__(components, state)
+            block_state = self.get_block_state(state)
+            device = components._execution_device
+            components.scheduler.set_timesteps(block_state.num_inference_steps, device=device)
+            components.audio_scheduler.set_timesteps(block_state.num_inference_steps, device=device)
+            block_state.timesteps = components.scheduler.timesteps
+            block_state.audio_timesteps = components.audio_scheduler.timesteps
+
+            vid_idx = block_state.video_indices
+            aud_idx = block_state.audio_indices
+            ncv = int(block_state.num_condition_video_rows)
+            nca = int(block_state.num_condition_audio_rows)
+            ntxt = int(block_state.text_indices.numel())
+            seq_len = int(vid_idx.numel() + aud_idx.numel() + ntxt)
+
+            # Build 4-category row map once on device (0: gen_vid+text, 1: cond_vid, 2: gen_aud, 3: cond_aud)
+            cat = torch.zeros((seq_len,), dtype=torch.int64, device=device)
+            if ncv > 0:
+                cat.index_fill_(0, vid_idx[:ncv].to(device), 1)
+            if aud_idx.numel() > nca:
+                cat.index_fill_(0, aud_idx[nca:].to(device), 2)
+            if nca > 0:
+                cat.index_fill_(0, aud_idx[:nca].to(device), 3)
+
+            has = (
+                (vid_idx.numel() > ncv) or (ntxt > 0),
+                ncv > 0,
+                aud_idx.numel() > nca,
+                nca > 0,
+            )
+            vt_list = block_state.timesteps.detach().cpu().tolist()
+            at_list = block_state.audio_timesteps.detach().cpu().tolist()
+            kna = float(components.keyframe_noise_aug)
+            f32 = lambda x: struct.unpack("<f", struct.pack("<f", float(x)))[0]
+
+            inv_cache = {}
+            plan = []
+            for vt_raw, at_raw in zip(vt_list, at_list):
+                vt = float(vt_raw)
+                at = float(at_raw)
+                cvals = (f32(vt), f32(max(vt, kna)), f32(at), f32(1.0))
+                uniq = sorted({cvals[c] for c in range(4) if has[c]})
+                v2i = {v: i for i, v in enumerate(uniq)}
+                lut = tuple(v2i.get(cvals[c], 0) for c in range(4))
+                inv = inv_cache.get(lut)
+                if inv is None:
+                    lut_dev = torch.tensor(lut, dtype=torch.int64, device=device)
+                    inv = lut_dev.index_select(0, cat)
+                    inv_cache[lut] = inv
+                t_dev = torch.tensor(uniq, dtype=torch.float32, device=device)
+                plan.append((t_dev, inv))
+
+            block_state.row_timestep_plan = plan
+            self.set_block_state(state, block_state)
+            return components, state
+
+    return H3FastSetTimestepsStep()
+
+
 def install_reference_setup(pipe):
     # A named Diffusers workflow exposes its flattened setup step directly.
+    from diffusers.modular_pipelines.minimax_h3.before_denoise import MiniMaxH3SetTimestepsStep
+
     blocks = pipe.blocks
-    for name, block in blocks.sub_blocks.items():
+    found_setup = False
+    for name, block in list(blocks.sub_blocks.items()):
         if isinstance(block, MiniMaxH3Ref2VASetupStep):
             blocks.sub_blocks[name] = H3ReferenceSetupStep()
-            pipe._blocks = blocks
-            return
+            found_setup = True
+        elif isinstance(block, MiniMaxH3SetTimestepsStep):
+            blocks.sub_blocks[name] = _make_fast_set_timesteps_step()
+    if found_setup:
+        pipe._blocks = blocks
+        return
     raise RuntimeError(
         "The Diffusers Ref2VA workflow does not expose its reference setup step"
     )

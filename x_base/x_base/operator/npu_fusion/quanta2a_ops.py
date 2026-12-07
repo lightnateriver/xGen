@@ -94,3 +94,38 @@ def post_a2a_unpack_vq_pack(qi_r, vh_r, sq, *, blocks=40):
 def post_a2a_unpack_k_pack(ki_r, sq, *, blocks=40):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.post_a2a_unpack_k_pack(ki_r, int(sq), int(blocks))
+
+
+def qk_single_v2_head_slice(x, w, cos, sin, sp_size, p_start, p_count, valid_local, *, eps=1e-5, pack_scale=5, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.qk_single_v2_head_slice(
+        x, w, cos, sin, int(sp_size), int(p_start), int(p_count), int(valid_local),
+        float(eps), int(pack_scale), int(blocks),
+    )
+
+
+def post_a2a_unpack_vq_pack_uneven(qi_r, vh_r, p_heads, sq_splits, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.post_a2a_unpack_vq_pack_uneven(
+        qi_r, vh_r, int(p_heads), [int(s) for s in sq_splits], int(blocks),
+    )
+
+
+def post_a2a_unpack_k_pack_uneven(ki_r, p_heads, sq_splits, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.post_a2a_unpack_k_pack_uneven(
+        ki_r, int(p_heads), [int(s) for s in sq_splits], int(blocks),
+    )
+
+
+def finalnorm_o_send_uneven(raw_out, stats, sq_splits, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.finalnorm_o_send_uneven(
+        raw_out, stats, [int(s) for s in sq_splits], int(blocks),
+    )
+
+
+def sp8_merge_quant_split(o_a, o_b, *, blocks=40):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.sp8_merge_quant_split(o_a, o_b, int(blocks))
+

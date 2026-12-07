@@ -684,6 +684,20 @@ from dataclasses import dataclass
 from x_base import gather_sequence, set_pad
 
 
+def _parse_sp8_sq_splits(total, peers):
+    spec = os.environ.get("H3_SP8_SQ_SPLITS", "").strip()
+    if not spec or peers != 8 or os.environ.get("H3_QUANT_A2A", "0") != "1":
+        return None
+    align = peers * 256
+    padded_total = ((total + align - 1) // align) * align
+    parts = [int(x) for x in spec.split(",") if x.strip()]
+    if (len(parts) != 8 or sum(parts) != padded_total
+            or any(p <= 0 or (p % 128) != 0 or p > 65535 for p in parts)
+            or ((padded_total // 128) % 8) != 0):
+        return None
+    return tuple(parts)
+
+
 @dataclass(frozen=True)
 class LocalSpan:
     start: int
@@ -694,6 +708,11 @@ class LocalSpan:
     def for_rank(cls, total, peers, rank):
         if total < 1 or peers < 1 or not 0 <= rank < peers:
             raise ValueError('Invalid H3 local sequence layout')
+        splits = _parse_sp8_sq_splits(total, peers)
+        if splits is not None:
+            start = sum(splits[:rank])
+            length = splits[rank]
+            return cls(start, length, max(0, min(length, total - start)))
         if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers == 8:
             align = peers * 256
             padded_total = ((total + align - 1) // align) * align
@@ -750,8 +769,10 @@ def prepare_local(model, video, audio, text, positions, text_indices, video_indi
     aud_src_dst = _cached_span_indices("audio", audio, audio_indices)
     txt_src_dst = _cached_span_indices("text", text, text_indices)
     if peers > 1:
+        _splits = _parse_sp8_sq_splits(len(positions), peers)
+        model._h3_sp8_sq_splits = _splits
         if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers == 8:
-            _pad = span.length * peers - len(positions)
+            _pad = (sum(_splits) if _splits is not None else span.length * peers) - len(positions)
             from x_base.sequence_parallelism.padding import get_pad_manager, PAD_DICT
             PAD_DICT["mmh3_seq"] = _pad
             get_pad_manager()._pads["mmh3_seq"] = _pad
@@ -789,8 +810,23 @@ def gather_local_output(model, hidden, temb, span, timestep_indices, video_indic
     prediction = torch.cat((video, audio), dim=-1)
     manager = model.parallel_manager
     if manager.sp_size > 1:
-        pad = span.length*manager.sp_size - len(timestep_indices)
-        prediction = gather_sequence(prediction, manager.sp_group, dim=1, pad=pad)
+        _splits = _parse_sp8_sq_splits(len(timestep_indices), manager.sp_size)
+        if _splits is not None:
+            max_s = max(_splits)
+            cur_s = prediction.shape[1]
+            if cur_s < max_s:
+                pred_pad = torch.cat(
+                    (prediction, prediction.new_zeros((prediction.shape[0], max_s - cur_s, prediction.shape[2]))),
+                    dim=1,
+                )
+            else:
+                pred_pad = prediction.contiguous()
+            recv = [pred_pad.new_empty(pred_pad.shape) for _ in _splits]
+            dist.all_gather(recv, pred_pad, group=manager.sp_group)
+            prediction = torch.cat([t[:, :s, :] for t, s in zip(recv, _splits)], dim=1)[:, :len(timestep_indices), :]
+        else:
+            pad = span.length*manager.sp_size - len(timestep_indices)
+            prediction = gather_sequence(prediction, manager.sp_group, dim=1, pad=pad)
     return (prediction[..., :width].index_select(1, video_indices),
             prediction[..., width:].index_select(1, audio_indices))
 
@@ -2144,12 +2180,13 @@ class AscendMiniMaxH3AttnProcessor:
                 and type(attn.norm_q) is torch.nn.RMSNorm and type(attn.norm_k) is torch.nn.RMSNorm
                 and attn.norm_q.weight is not None and attn.norm_k.weight is not None
                 and attn.norm_q.weight.shape == (128,) and attn.norm_k.weight.shape == (128,)):
+            _sq_align = 128 if getattr(model, "_h3_sp8_sq_splits", None) is not None else 1024
             if isinstance(hidden_states, QuantizedRows):
                 _x_shape = hidden_states.shape
                 _x_dev = hidden_states.q.device
                 _in_dim = _x_shape[2] if len(_x_shape) == 3 else -1
                 _qkv_ok = (_x_shape[0] == 1 and len(_x_shape) == 3 and _in_dim > 0
-                           and (_x_shape[1] % 1024) == 0
+                           and (_x_shape[1] % _sq_align) == 0
                            and getattr(attn.to_q, "out_features", 0) == 7168
                            and rotary_emb[0].shape == (_x_shape[1], 96) and rotary_emb[0].dtype == torch.float32
                            and rotary_emb[1].shape == (_x_shape[1], 96) and rotary_emb[1].dtype == torch.float32
@@ -2166,7 +2203,7 @@ class AscendMiniMaxH3AttnProcessor:
                     )
             elif (tensors_ok(hidden_states) and hidden_states.ndim == 3
                   and hidden_states.shape[0] == 1
-                  and (hidden_states.shape[1] % 1024) == 0 and hidden_states.dtype == torch.bfloat16
+                  and (hidden_states.shape[1] % _sq_align) == 0 and hidden_states.dtype == torch.bfloat16
                   and getattr(attn.to_q, "out_features", 0) == 7168
                   and rotary_emb[0].shape == (hidden_states.shape[1], 96) and rotary_emb[0].dtype == torch.float32
                   and rotary_emb[1].shape == (hidden_states.shape[1], 96) and rotary_emb[1].dtype == torch.float32
@@ -2337,13 +2374,224 @@ class AscendMiniMaxH3AttnProcessor:
         P = H // sp_size
         nb = Sq // 128
         pad = get_pad("mmh3_seq")
+        sp_rank = dist.get_rank(sp_group)
+        model = _h3_model(attn)
+        sq_splits = getattr(model, "_h3_sp8_sq_splits", None) if sp_size == 8 else None
+        use_qk_v2 = os.environ.get("H3_QK_ROPE_V2", "0") == "1" and (Sq % 128) == 0
+
+        split_spec = os.environ.get("H3_QUANT_A2A_SPLIT", "").strip()
+        split_pair = None
+        if split_spec and use_qk_v2 and sp_size == 8:
+            _sp = [int(x) for x in split_spec.split(",") if x.strip()]
+            if len(_sp) == 2 and _sp[0] > 0 and _sp[1] > 0 and _sp[0] + _sp[1] == P:
+                split_pair = (_sp[0], _sp[1])
+
+        if (split_pair is not None or sq_splits is not None) and use_qk_v2 and sp_size == 8:
+            is_uneven = sq_splits is not None
+            splits = tuple(sq_splits) if is_uneven else (Sq,) * sp_size
+            S_padded = sum(splits)
+            S_real = S_padded - pad
+            rank_start = sum(splits[:sp_rank])
+            valid_local = max(0, min(Sq, S_real - rank_start))
+            eps = float(attn.norm_q.eps if attn.norm_q.eps is not None else 1e-5)
+            qk_mode = int(os.environ.get("H3_QK_ROPE_V2_MODE", "5"))
+            exts = tuple(s + (((s // 128) * 32 + 127) // 128) for s in splits)
+            ext_sq = exts[sp_rank]
+            tot_ext = sum(exts)
+            pool_key = (x_q.device.index, sp_size, P, splits, split_pair, "c9", is_uneven)
+            pool = self._quant_a2a_pool.get(pool_key)
+            if pool is None:
+                if sp_rank == 0:
+                    logger.info(
+                        "H3_CYCLE9_PIPE_ACTIVE: uneven=%s splits=%s head_split=%s S_real=%d S_padded=%d",
+                        is_uneven, splits, split_pair, S_real, S_padded,
+                    )
+                def _nd(t):
+                    if torch_npu.get_npu_format(t) != 2:
+                        t = torch_npu.npu_format_cast(t, 2)
+                    return t
+                if not is_uneven:
+                    # Fast uniform hcom_alltoall_ path (no split_sizes -> avoids slow hcom_alltoallv_!)
+                    p1, p2 = split_pair
+                    pool = {
+                        "vh_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.float16)),
+                        "qi_r": _nd(torch.empty((sp_size, P, ext_sq, D), device=x_q.device, dtype=torch.int8)),
+                        "ka_r": _nd(torch.empty((sp_size, p1, ext_sq, D), device=x_q.device, dtype=torch.int8)),
+                        "kb_r": _nd(torch.empty((sp_size, p2, ext_sq, D), device=x_q.device, dtype=torch.int8)),
+                        "oa_r": _nd(torch.empty((sp_size, p1, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
+                        "ob_r": _nd(torch.empty((sp_size, p2, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
+                    }
+                else:
+                    pool = {
+                        "vh_r": _nd(torch.empty((P * S_padded, D), device=x_q.device, dtype=torch.float16)),
+                        "qi_r": _nd(torch.empty((P * tot_ext, D), device=x_q.device, dtype=torch.int8)),
+                        "v_out": [P * s for s in splits],
+                        "v_in": [P * Sq] * sp_size,
+                        "q_out": [P * e for e in exts],
+                        "q_in": [P * ext_sq] * sp_size,
+                    }
+                    if split_pair is not None:
+                        p1, p2 = split_pair
+                        pool.update({
+                            "ka_r": _nd(torch.empty((p1 * tot_ext, D), device=x_q.device, dtype=torch.int8)),
+                            "kb_r": _nd(torch.empty((p2 * tot_ext, D), device=x_q.device, dtype=torch.int8)),
+                            "oa_r": _nd(torch.empty((sp_size, p1, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
+                            "ob_r": _nd(torch.empty((sp_size, p2, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
+                            "ka_out": [p1 * e for e in exts], "ka_in": [p1 * ext_sq] * sp_size,
+                            "kb_out": [p2 * e for e in exts], "kb_in": [p2 * ext_sq] * sp_size,
+                            "oa_in": [p1 * s for s in splits], "oa_out": [p1 * Sq] * sp_size,
+                            "ob_in": [p2 * s for s in splits], "ob_out": [p2 * Sq] * sp_size,
+                        })
+                    else:
+                        pool.update({
+                            "ki_r": _nd(torch.empty((P * tot_ext, D), device=x_q.device, dtype=torch.int8)),
+                            "o_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
+                            "o_in": [P * s for s in splits], "o_out": [P * Sq] * sp_size,
+                        })
+                self._quant_a2a_pool[pool_key] = pool
+
+            cos_c = cos.contiguous()
+            sin_c = sin.contiguous()
+            scale = 1.0 / math.sqrt(D)
+
+            if not is_uneven:
+                p1, p2 = split_pair
+                v = quant_matmul(x_q, x_s, attn.to_v, x_shape).unflatten(-1, (H, D)).contiguous()
+                vh_s = quanta2a_ops.v_pack_bhsd(v, valid_local)
+                wv = dist.all_to_all_single(pool["vh_r"], vh_s, group=sp_group, async_op=True)
+                del v
+
+                q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
+                qi_s, _ = quanta2a_ops.qk_single_v2(
+                    q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local,
+                    eps=eps, pack_scale=qk_mode,
+                )
+                wq_i = dist.all_to_all_single(pool["qi_r"], qi_s.view(sp_size, P, ext_sq, D), group=sp_group, async_op=True)
+                del q
+
+                k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
+                wk_w = attn.norm_k.weight.detach().contiguous()
+                ka_s, _ = quanta2a_ops.qk_single_v2_head_slice(
+                    k, wk_w, cos_c, sin_c, sp_size, 0, p1, valid_local, eps=eps, pack_scale=qk_mode,
+                )
+                wka = dist.all_to_all_single(pool["ka_r"], ka_s, group=sp_group, async_op=True)
+                kb_s, _ = quanta2a_ops.qk_single_v2_head_slice(
+                    k, wk_w, cos_c, sin_c, sp_size, p1, p2, valid_local, eps=eps, pack_scale=qk_mode,
+                )
+                wkb = dist.all_to_all_single(pool["kb_r"], kb_s, group=sp_group, async_op=True)
+                del k
+
+                wv.wait()
+                wq_i.wait()
+                qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack(pool["qi_r"], pool["vh_r"], Sq)
+
+                wka.wait()
+                ka_h, ksa_h = quanta2a_ops.post_a2a_unpack_k_pack(pool["ka_r"], Sq)
+                coeff_a, rf_a = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, :p1], ksa_h, scale)
+                raw_a, st_a = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                    qi_h[:, :p1], ka_h, vh_h[:, :p1], coeff_a, rf_a, scale, S_real, True,
+                )
+                oa_send = quanta2a_ops.finalnorm_o_send(raw_a, st_a, sp_size, Sq)
+                woa = dist.all_to_all_single(pool["oa_r"], oa_send, group=sp_group, async_op=True)
+
+                wkb.wait()
+                kb_h, ksb_h = quanta2a_ops.post_a2a_unpack_k_pack(pool["kb_r"], Sq)
+                coeff_b, rf_b = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, p1:], ksb_h, scale)
+                raw_b, st_b = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                    qi_h[:, p1:], kb_h, vh_h[:, p1:], coeff_b, rf_b, scale, S_real, True,
+                )
+                ob_send = quanta2a_ops.finalnorm_o_send(raw_b, st_b, sp_size, Sq)
+                dist.all_to_all_single(pool["ob_r"], ob_send, group=sp_group)
+                woa.wait()
+                q_out, s_out = quanta2a_ops.sp8_merge_quant_split(pool["oa_r"], pool["ob_r"])
+            else:
+                v = quant_matmul(x_q, x_s, attn.to_v, x_shape).unflatten(-1, (H, D)).contiguous()
+                vh_s = quanta2a_ops.v_pack_bhsd(v, valid_local)
+                wv = dist.all_to_all_single(pool["vh_r"], vh_s.reshape(-1, D), pool["v_out"], pool["v_in"], group=sp_group, async_op=True)
+                del v
+
+                q = quant_matmul(x_q, x_s, attn.to_q, x_shape).unflatten(-1, (H, D)).contiguous()
+                qi_s, _ = quanta2a_ops.qk_single_v2(
+                    q, attn.norm_q.weight.detach().contiguous(), cos_c, sin_c, valid_local,
+                    eps=eps, pack_scale=qk_mode,
+                )
+                wq_i = dist.all_to_all_single(pool["qi_r"], qi_s.reshape(-1, D), pool["q_out"], pool["q_in"], group=sp_group, async_op=True)
+                del q
+
+                k = quant_matmul(x_q, x_s, attn.to_k, x_shape).unflatten(-1, (H, D)).contiguous()
+                wk_w = attn.norm_k.weight.detach().contiguous()
+                if split_pair is not None:
+                    p1, p2 = split_pair
+                    ka_s, _ = quanta2a_ops.qk_single_v2_head_slice(
+                        k, wk_w, cos_c, sin_c, sp_size, 0, p1, valid_local, eps=eps, pack_scale=qk_mode,
+                    )
+                    wka = dist.all_to_all_single(pool["ka_r"], ka_s.reshape(-1, D), pool["ka_out"], pool["ka_in"], group=sp_group, async_op=True)
+                    kb_s, _ = quanta2a_ops.qk_single_v2_head_slice(
+                        k, wk_w, cos_c, sin_c, sp_size, p1, p2, valid_local, eps=eps, pack_scale=qk_mode,
+                    )
+                    wkb = dist.all_to_all_single(pool["kb_r"], kb_s.reshape(-1, D), pool["kb_out"], pool["kb_in"], group=sp_group, async_op=True)
+                    del k
+
+                    wv.wait()
+                    wq_i.wait()
+                    qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack_uneven(pool["qi_r"], pool["vh_r"], P, splits)
+
+                    wka.wait()
+                    ka_h, ksa_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["ka_r"], p1, splits)
+                    coeff_a, rf_a = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, :p1], ksa_h, scale)
+                    raw_a, st_a = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                        qi_h[:, :p1], ka_h, vh_h[:, :p1], coeff_a, rf_a, scale, S_real, True,
+                    )
+                    oa_send = quanta2a_ops.finalnorm_o_send_uneven(raw_a, st_a, splits)
+                    woa = dist.all_to_all_single(pool["oa_r"].view(-1, D), oa_send, pool["oa_out"], pool["oa_in"], group=sp_group, async_op=True)
+
+                    wkb.wait()
+                    kb_h, ksb_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["kb_r"], p2, splits)
+                    coeff_b, rf_b = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, p1:], ksb_h, scale)
+                    raw_b, st_b = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                        qi_h[:, p1:], kb_h, vh_h[:, p1:], coeff_b, rf_b, scale, S_real, True,
+                    )
+                    ob_send = quanta2a_ops.finalnorm_o_send_uneven(raw_b, st_b, splits)
+                    dist.all_to_all_single(pool["ob_r"].view(-1, D), ob_send, pool["ob_out"], pool["ob_in"], group=sp_group)
+                    woa.wait()
+                    q_out, s_out = quanta2a_ops.sp8_merge_quant_split(pool["oa_r"], pool["ob_r"])
+                else:
+                    ki_s, _ = quanta2a_ops.qk_single_v2(
+                        k, wk_w, cos_c, sin_c, valid_local, eps=eps, pack_scale=qk_mode,
+                    )
+                    wki = dist.all_to_all_single(pool["ki_r"], ki_s.reshape(-1, D), pool["q_out"], pool["q_in"], group=sp_group, async_op=True)
+                    del k
+                    wv.wait()
+                    wq_i.wait()
+                    qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack_uneven(pool["qi_r"], pool["vh_r"], P, splits)
+                    wki.wait()
+                    ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["ki_r"], P, splits)
+                    coeff, rf = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
+                    raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                        qi_h, ki_h, vh_h, coeff, rf, scale, S_real, True,
+                    )
+                    o_send = quanta2a_ops.finalnorm_o_send_uneven(raw_out, stats, splits)
+                    dist.all_to_all_single(pool["o_r"].view(-1, D), o_send, pool["o_out"], pool["o_in"], group=sp_group)
+                    q_out, s_out = quanta2a_ops.sp8_merge_quant(pool["o_r"])
+
+            hidden_states = quant_matmul(q_out, s_out, attn.to_out[0], (B, Sq, H * D))
+            hidden_states = attn.to_out[1](hidden_states)
+
+            lag = int(os.environ.get("H3_QUANT_A2A_LAG", "1"))
+            if lag > 0:
+                ev_q = pool.setdefault("ev_ring", [])
+                ev_cur = torch.npu.Event()
+                ev_cur.record()
+                ev_q.append(ev_cur)
+                if len(ev_q) > lag:
+                    ev_q.pop(0).synchronize()
+            return hidden_states
+
         S_padded = sp_size * Sq
         S_real = S_padded - pad
-        sp_rank = dist.get_rank(sp_group)
         valid_local = max(0, min(Sq, S_real - sp_rank * Sq))
         eps = float(attn.norm_q.eps if attn.norm_q.eps is not None else 1e-5)
 
-        use_qk_v2 = os.environ.get("H3_QK_ROPE_V2", "0") == "1" and (Sq % 128) == 0
         scale_rows = ((nb * 32 + 127) // 128) if use_qk_v2 else 0
         ext_sq = Sq + scale_rows
         pool_key = (x_q.device.index, sp_size, P, Sq, D, "pipe", use_qk_v2)

@@ -830,12 +830,28 @@ class ConditionOverlap:
             values=dict(state.values), kwargs_mapping=deepcopy(state.kwargs_mapping)
         )
         self._noise_future = None
+        components._h3_predrawn_noise = None
+        _pd_ratio = getattr(components, "vae_spatial_compression_ratio", 0) or 0
+        _pd_h = state.get("height")
+        _pd_w = state.get("width")
+        _pd_f = state.get("num_frames")
         if (
             os.environ.get("H3_PREPARE_LATENTS_OVERLAP", "0") == "1"
             and state.get("latents") is None
             and state.get("audio_latents") is None
             and state.get("generator") is not None
-            and all(getattr(ref, "kind", None) == "image" and hasattr(ref, "image") for ref in refs)
+            and _pd_ratio > 0
+            and isinstance(_pd_h, int) and isinstance(_pd_w, int) and isinstance(_pd_f, int)
+            and _pd_h >= _pd_ratio and _pd_w >= _pd_ratio and _pd_f > 0
+            and all(
+                getattr(ref, "kind", None) == "image"
+                and hasattr(ref, "image")
+                and ref.image.size[0] >= _pd_ratio
+                and ref.image.size[1] >= _pd_ratio
+                and (ref.image.size[0] % _pd_ratio) == 0
+                and (ref.image.size[1] % _pd_ratio) == 0
+                for ref in refs
+            )
         ):
             self._noise_future = self._submit_predraw_noise(components, state, refs)
         self.stream.wait_stream(self.accelerator.current_stream(self.device))
@@ -856,6 +872,14 @@ class ConditionOverlap:
         except BaseException:
             self.cancelled.set()
             self.text_done.set()
+            nf = getattr(self, "_noise_future", None)
+            if nf is not None:
+                self._noise_future = None
+                try:
+                    nf.cancel()
+                except Exception:
+                    pass
+            components._h3_predrawn_noise = None
             raise
         finally:
             self.metrics["text_wall_s"] = time.perf_counter() - started

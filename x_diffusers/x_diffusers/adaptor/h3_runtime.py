@@ -120,6 +120,9 @@ def condition_overlap_context(pipe, args):
 def run_video_request(pipe, args, parameters, *, output):
     """Execute one request with the same cache/overlap/fusion lifetime on every entry."""
     transformer = getattr(pipe, "transformer", None)
+    if transformer is not None:
+        transformer._h3_step_idx = 0
+        transformer._h3_first_key = None
     from x_diffusers.adaptor.h3_runtime import begin_h3_attention_request as begin_request
 
     begin_request(pipe, args)

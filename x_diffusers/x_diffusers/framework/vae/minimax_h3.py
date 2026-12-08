@@ -273,7 +273,7 @@ def install_video_encoder(vae, group_getter, device, *, stage_weights=True):
             metrics["fallback_clips"] += 1
             return original_clip(pixels)
         tasks = list(range(rank, total, world))
-        if os.environ.get("H3_VAE_ENC_BATCH", "0") == "1" and len(tasks) > 1:
+        if os.environ.get("H3_VAE_ENC_BATCH", "0") == "1" and len(tasks) > 1 and pixels.shape[2] == 1:
             tile_inputs = torch.cat(
                 [
                     pixels[

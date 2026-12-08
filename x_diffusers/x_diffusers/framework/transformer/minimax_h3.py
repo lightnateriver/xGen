@@ -2397,6 +2397,51 @@ class AscendMiniMaxH3AttnProcessor:
         return hidden_states
 
     _quant_a2a_pool = {}
+    _quant_a2a_pool_order = []
+
+    @classmethod
+    def _pool_get(cls, key):
+        pool = cls._quant_a2a_pool.get(key)
+        if pool is not None:
+            order = cls._quant_a2a_pool_order
+            if not order or order[-1] != key:
+                try:
+                    order.remove(key)
+                except ValueError:
+                    pass
+                order.append(key)
+        return pool
+
+    @classmethod
+    def _pool_put(cls, key, pool):
+        max_entries = max(1, int(os.environ.get("H3_QUANT_A2A_POOL_MAX", "2")))
+        order = cls._quant_a2a_pool_order
+        if key in cls._quant_a2a_pool:
+            try:
+                order.remove(key)
+            except ValueError:
+                pass
+        cls._quant_a2a_pool[key] = pool
+        order.append(key)
+        while len(order) > max_entries:
+            evict_key = order.pop(0)
+            cls._quant_a2a_pool.pop(evict_key, None)
+
+    @staticmethod
+    def _call_vc_laser(qs_h, ks_h, qi_h, ki_h, vh_h, scale, S_padded, S_real, int8pv_magic=None):
+        if S_padded - S_real >= 256:
+            # VcLaser requires S_kv_padded - S_real < 256; slice K/V/ks_h to minimal 256-aligned valid tail.
+            # Note: use_int8_pv is strictly disabled when S_padded - S_real >= 256 so vh_h is always plain FP16 here.
+            S_kv_pad = ((S_real + 255) // 256) * 256
+            ks_h = ks_h[..., : S_kv_pad // 128].contiguous()
+            ki_h = ki_h[:, :, :S_kv_pad, :].contiguous()
+            vh_h = vh_h[:, :, :S_kv_pad, :].contiguous()
+        coeff, rf = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
+        if int8pv_magic is not None:
+            rf.reshape(-1)[1:2].copy_(int8pv_magic)
+        return torch.ops.vc_laser_quant_pv_runtime_cores.la(
+            qi_h, ki_h, vh_h, coeff, rf, scale, S_real, True,
+        )
 
 
     def _run_quant_a2a_vc_pipelined(self, attn, x_q, x_s, x_shape, cos, sin, sp_group, sp_size):
@@ -2435,7 +2480,7 @@ class AscendMiniMaxH3AttnProcessor:
             ext_sq = exts[sp_rank]
             tot_ext = sum(exts)
             pool_key = (x_q.device.index, sp_size, P, splits, split_chunks, "c10", is_uneven)
-            pool = self._quant_a2a_pool.get(pool_key)
+            pool = self._pool_get(pool_key)
             if pool is None:
                 if sp_rank == 0:
                     logger.info(
@@ -2477,7 +2522,7 @@ class AscendMiniMaxH3AttnProcessor:
                             "o_r": _nd(torch.empty((sp_size, P, Sq, D), device=x_q.device, dtype=torch.bfloat16)),
                             "o_in": [P * s for s in splits], "o_out": [P * Sq] * sp_size,
                         })
-                self._quant_a2a_pool[pool_key] = pool
+                self._pool_put(pool_key, pool)
 
             cos_c = cos.contiguous()
             sin_c = sin.contiguous()
@@ -2526,6 +2571,7 @@ class AscendMiniMaxH3AttnProcessor:
                 wq_i.wait()
                 _cfg = pool.get("int8pv_cfg")
                 if _cfg is None:
+                    from x_base.operator.vc_attention import is_vc_int8pv_ready as _vc_i8_ok
                     _cfg = (
                         int(os.environ.get("H3_VC_INT8_PV", "0")),
                         int(os.environ.get("H3_VC_INT8_PV_MIN_STEP", "0")),
@@ -2536,15 +2582,18 @@ class AscendMiniMaxH3AttnProcessor:
                         int(os.environ.get("H3_VC_KGROUP", "1")),
                         int(os.environ.get("H3_VC_KGROUP_MAX_LAYER", "50")),
                         int(os.environ.get("H3_VC_KGROUP_MIN_STEP", "0")),
+                        bool(_vc_i8_ok()),
                     )
                     pool["int8pv_cfg"] = _cfg
-                int8_pv_sb, _min_step, _max_step, _max_layer, _min_layer, _p7_min_step, _k_group, _k_group_max_layer, _k_group_min_step = _cfg
+                int8_pv_sb, _min_step, _max_step, _max_layer, _min_layer, _p7_min_step, _k_group, _k_group_max_layer, _k_group_min_step, _i8_ready = _cfg
                 _blk_i = getattr(attn, "_block_idx", 0)
                 _step_i = getattr(model, "_h3_step_idx", 0) if model is not None else 0
                 use_int8_pv = (
-                    int8_pv_sb in (8, 16, 32)
+                    _i8_ready
+                    and int8_pv_sb in (8, 16, 32)
                     and B == 1
-                    and S_padded >= 4096
+                    and 4096 <= S_padded <= 131072
+                    and (S_padded - S_real) < 256
                     and (S_padded % (int8_pv_sb * 128) == 0)
                     and (S_padded % 256 == 0)
                     and (_min_step <= _step_i <= _max_step)
@@ -2589,11 +2638,9 @@ class AscendMiniMaxH3AttnProcessor:
                     else:
                         k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["k_r"][ci], pc, splits)
                     h_end = h_off + pc
-                    coeff_c, rf_c = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[:, h_off:h_end], ks_h, scale)
-                    if use_int8_pv:
-                        rf_c.reshape(-1)[1:2].copy_(pool["int8pv_magic"])
-                    raw_c, st_c = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-                        qi_h[:, h_off:h_end], k_h, vh_h[:, h_off:h_end], coeff_c, rf_c, scale, S_real, True,
+                    raw_c, st_c = self._call_vc_laser(
+                        qs_h[:, h_off:h_end], ks_h, qi_h[:, h_off:h_end], k_h, vh_h[:, h_off:h_end],
+                        scale, S_padded, S_real, pool["int8pv_magic"] if use_int8_pv else None,
                     )
                     if not is_uneven:
                         o_send_c = quanta2a_ops.finalnorm_o_send(raw_c, st_c, sp_size, Sq)
@@ -2633,9 +2680,8 @@ class AscendMiniMaxH3AttnProcessor:
                 qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack_uneven(pool["qi_r"], pool["vh_r"], P, splits)
                 wki.wait()
                 ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["ki_r"], P, splits)
-                coeff, rf = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
-                raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-                    qi_h, ki_h, vh_h, coeff, rf, scale, S_real, True,
+                raw_out, stats = self._call_vc_laser(
+                    qs_h, ks_h, qi_h, ki_h, vh_h, scale, S_padded, S_real,
                 )
                 o_send = quanta2a_ops.finalnorm_o_send_uneven(raw_out, stats, splits)
                 dist.all_to_all_single(pool["o_r"].view(-1, D), o_send, pool["o_out"], pool["o_in"], group=sp_group)
@@ -2662,7 +2708,7 @@ class AscendMiniMaxH3AttnProcessor:
         scale_rows = ((nb * 32 + 127) // 128) if use_qk_v2 else 0
         ext_sq = Sq + scale_rows
         pool_key = (x_q.device.index, sp_size, P, Sq, D, "pipe", use_qk_v2)
-        pool = self._quant_a2a_pool.get(pool_key)
+        pool = self._pool_get(pool_key)
         if pool is None:
             if sp_rank == 0:
                 logger.info("H3_QUANT_A2A_PIPE_ACTIVE: shape=%s S_real=%d S_padded=%d qk_v2=%s",
@@ -2683,7 +2729,7 @@ class AscendMiniMaxH3AttnProcessor:
             if not use_qk_v2:
                 pool["qs_r"] = _nd(torch.empty((sp_size, P, nb), device=x_q.device, dtype=torch.float32))
                 pool["ks_r"] = _nd(torch.empty((sp_size, P, nb), device=x_q.device, dtype=torch.float32))
-            self._quant_a2a_pool[pool_key] = pool
+            self._pool_put(pool_key, pool)
 
         qi_r, ki_r, vh_r, o_r = pool["qi_r"], pool["ki_r"], pool["vh_r"], pool["o_r"]
         cos_c = cos.contiguous()
@@ -2755,9 +2801,8 @@ class AscendMiniMaxH3AttnProcessor:
             ki_h, ks_h = quanta2a_ops.post_a2a_unpack_k(ki_r, ks_r)
 
         scale = 1.0 / math.sqrt(D)
-        coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
-        raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-            qi_h, ki_h, vh_h, coeff, row_fast, scale, S_real, True,
+        raw_out, stats = self._call_vc_laser(
+            qs_h, ks_h, qi_h, ki_h, vh_h, scale, S_padded, S_real,
         )
         if os.environ.get("H3_FUSED_FINALNORM_OSEND", "1") == "1" and (Sq % 64) == 0:
             o_send = quanta2a_ops.finalnorm_o_send(raw_out, stats, sp_size, Sq)
@@ -2803,7 +2848,7 @@ class AscendMiniMaxH3AttnProcessor:
         )
 
         pool_key = (query.device.index, sp_size, P, Sq, D)
-        pool = self._quant_a2a_pool.get(pool_key)
+        pool = self._pool_get(pool_key)
         if pool is None:
             if sp_rank == 0:
                 logger.info("H3_QUANTA2A_FUSED_OPS_ACTIVE: shape=%s S_real=%d S_padded=%d",
@@ -2819,7 +2864,7 @@ class AscendMiniMaxH3AttnProcessor:
                 "qks_r": _nd(torch.empty((sp_size, P, 2, nb), device=query.device, dtype=torch.float32)),
                 "o_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.bfloat16)),
             }
-            self._quant_a2a_pool[pool_key] = pool
+            self._pool_put(pool_key, pool)
 
         qi_r, ki_r, vh_r, qks_r, o_r = pool["qi_r"], pool["ki_r"], pool["vh_r"], pool["qks_r"], pool["o_r"]
         dist.all_to_all_single(qks_r, qks_s.view(sp_size, P, 2, nb), group=sp_group)
@@ -2830,9 +2875,8 @@ class AscendMiniMaxH3AttnProcessor:
         qi_h, ki_h, vh_h, qs_h, ks_h = quanta2a_ops.post_a2a_unpack(qi_r, ki_r, vh_r, qks_r)
 
         scale = 1.0 / math.sqrt(D)
-        coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
-        raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
-            qi_h, ki_h, vh_h, coeff, row_fast, scale, S_real, True,
+        raw_out, stats = self._call_vc_laser(
+            qs_h, ks_h, qi_h, ki_h, vh_h, scale, S_padded, S_real,
         )
         if os.environ.get("H3_FUSED_FINALNORM_OSEND", "1") == "1" and (Sq % 64) == 0:
             o_send = quanta2a_ops.finalnorm_o_send(raw_out, stats, sp_size, Sq)
@@ -2845,14 +2889,14 @@ class AscendMiniMaxH3AttnProcessor:
         hidden_states = quant_matmul(q_out, s_out, attn.to_out[0], (B, Sq, H * D))
         hidden_states = attn.to_out[1](hidden_states)
 
-        lag = int(os.environ.get("H3_QUANT_A2A_LAG", "1"))
-        if lag > 0:
-            ev_q = pool.setdefault("ev_ring", [])
-            ev_cur = torch.npu.Event()
-            ev_cur.record()
-            ev_q.append(ev_cur)
-            if len(ev_q) > lag:
-                ev_q.pop(0).synchronize()
+        # Dynamic-allocation non-PIPE path must keep lag >= 1 to bound TASK_QUEUE_ENABLE=2 temporaries.
+        lag = max(1, int(os.environ.get("H3_QUANT_A2A_LAG", "1")))
+        ev_q = pool.setdefault("ev_ring", [])
+        ev_cur = torch.npu.Event()
+        ev_cur.record()
+        ev_q.append(ev_cur)
+        if len(ev_q) > lag:
+            ev_q.pop(0).synchronize()
         return hidden_states
 
     def _run_quant_a2a_vc(self, attn, query, key, value, sp_group, sp_size):
@@ -2890,7 +2934,7 @@ class AscendMiniMaxH3AttnProcessor:
         qks_s = torch.stack([qs_s.view(sp_size, P, nb), ks_s.view(sp_size, P, nb)], dim=2).contiguous()
 
         pool_key = (query.device.index, sp_size, P, Sq, D)
-        pool = self._quant_a2a_pool.get(pool_key)
+        pool = self._pool_get(pool_key)
         if pool is None:
             if sp_rank == 0:
                 logger.info("H3_QUANT_A2A_ACTIVE: shape=%s S_real=%d S_padded=%d mode=%s",
@@ -2902,7 +2946,7 @@ class AscendMiniMaxH3AttnProcessor:
                 "qks_r": _nd(torch.empty((sp_size, P, 2, nb), device=query.device, dtype=torch.float32)),
                 "o_r": _nd(torch.empty((sp_size, P, Sq, D), device=query.device, dtype=torch.bfloat16)),
             }
-            self._quant_a2a_pool[pool_key] = pool
+            self._pool_put(pool_key, pool)
 
         qi_r, ki_r, vh_r, qks_r, o_r = pool["qi_r"], pool["ki_r"], pool["vh_r"], pool["qks_r"], pool["o_r"]
         dist.all_to_all_single(qks_r, qks_s, group=sp_group)
@@ -2920,10 +2964,10 @@ class AscendMiniMaxH3AttnProcessor:
             ks_h = qks_r[:, :, 1, :].transpose(0, 1).contiguous().view(P, 1, 1, sp_size * nb)
             outs = []
             for c in range(P):
-                coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h[c], ks_h[c], scale)
-                raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                raw_out, stats = self._call_vc_laser(
+                    qs_h[c], ks_h[c],
                     qi_h[c].view(1, 1, S_padded, D), ki_h[c].view(1, 1, S_padded, D), vh_h[c].view(1, 1, S_padded, D),
-                    coeff, row_fast, scale, S_real, True)
+                    scale, S_padded, S_real)
                 outs.append(torch.ops.vc_laser_finalnorm_output_pipeline.normalize(raw_out, stats, S_padded, D, 2).view(sp_size, Sq, D))
             o_send = torch.stack(outs, dim=0).transpose(0, 1).contiguous()
         else:
@@ -2932,8 +2976,7 @@ class AscendMiniMaxH3AttnProcessor:
             vh_h = vh_r.transpose(0, 1).contiguous().view(1, P, S_padded, D)
             qs_h = qks_r[:, :, 0, :].transpose(0, 1).contiguous().view(1, P, sp_size * nb)
             ks_h = qks_r[:, :, 1, :].transpose(0, 1).contiguous().view(1, P, sp_size * nb)
-            coeff, row_fast = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
-            raw_out, stats = torch.ops.vc_laser_quant_pv_runtime_cores.la(qi_h, ki_h, vh_h, coeff, row_fast, scale, S_real, True)
+            raw_out, stats = self._call_vc_laser(qs_h, ks_h, qi_h, ki_h, vh_h, scale, S_padded, S_real)
             out = torch.ops.vc_laser_finalnorm_output_pipeline.normalize(raw_out, stats, S_padded, D, 2)
             o_send = out.view(P, sp_size, Sq, D).transpose(0, 1).contiguous()
 
@@ -2943,15 +2986,15 @@ class AscendMiniMaxH3AttnProcessor:
         hidden_states = attn.to_out[1](hidden_states)
 
         # Bound async launch queue depth (1-block-behind event throttle) to prevent
-        # TASK_QUEUE_ENABLE=2 + HCCL from accumulating 20+ GB of queued temporaries.
-        lag = int(os.environ.get("H3_QUANT_A2A_LAG", "1"))
-        if lag > 0:
-            ev_q = pool.setdefault("ev_ring", [])
-            ev_cur = torch.npu.Event()
-            ev_cur.record()
-            ev_q.append(ev_cur)
-            if len(ev_q) > lag:
-                ev_q.pop(0).synchronize()
+        # TASK_QUEUE_ENABLE=2 + HCCL from accumulating 13-20+ GB of queued temporaries.
+        # Non-PIPE fallback allocates dynamic per-layer tensors, so enforce lag >= 1 even when H3_QUANT_A2A_LAG=0.
+        lag = max(1, int(os.environ.get("H3_QUANT_A2A_LAG", "1")))
+        ev_q = pool.setdefault("ev_ring", [])
+        ev_cur = torch.npu.Event()
+        ev_cur.record()
+        ev_q.append(ev_cur)
+        if len(ev_q) > lag:
+            ev_q.pop(0).synchronize()
         return hidden_states
 
     def _phaa_parallel(

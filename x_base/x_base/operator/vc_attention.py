@@ -13,6 +13,28 @@ import struct
 import torch
 
 LOG = logging.getLogger("attention")
+_VC_INT8PV_READY = False
+
+
+def _opp_dir_supports_int8pv(opp_dir: str) -> bool:
+    if not opp_dir or not os.path.isdir(opp_dir):
+        return False
+    hdr = os.path.join(
+        opp_dir,
+        "op_impl", "ai_core", "tbe",
+        "vc_laser_quant_pv_runtime_cores_impl",
+        "vc_laser_int8pv_vec.h",
+    )
+    return os.path.isfile(hdr)
+
+
+def is_vc_int8pv_ready() -> bool:
+    if _VC_INT8PV_READY:
+        return True
+    for p in os.environ.get("ASCEND_CUSTOM_OPP_PATH", "").split(os.pathsep):
+        if _opp_dir_supports_int8pv(p):
+            return True
+    return False
 
 
 def _is_npu(value):
@@ -74,8 +96,11 @@ class VCAttention:
                     cur = [p for p in os.environ.get("ASCEND_CUSTOM_OPP_PATH", "").split(os.pathsep) if p]
                     ordered = [opt_dir, stock_dir] + [p for p in cur if p not in (opt_dir, stock_dir)]
                     os.environ["ASCEND_CUSTOM_OPP_PATH"] = os.pathsep.join(ordered)
+                    if _opp_dir_supports_int8pv(opt_dir):
+                        global _VC_INT8PV_READY
+                        _VC_INT8PV_READY = True
                     if os.environ.get("RANK", "0") == "0":
-                        LOG.info("[VC_ATTENTION] H3_VC_ATTN_OPT=1 override=%s", opt_dir)
+                        LOG.info("[VC_ATTENTION] H3_VC_ATTN_OPT=1 override=%s int8pv=%s", opt_dir, _opp_dir_supports_int8pv(opt_dir))
             module = importlib.import_module("vc_attention")
             loaded = module.load_ascend_expcast()
             if not callable(loaded) or loaded.info.get("expcast") is not True:

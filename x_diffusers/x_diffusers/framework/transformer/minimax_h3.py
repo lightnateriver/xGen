@@ -2216,13 +2216,18 @@ class AscendMiniMaxH3AttnProcessor:
                 and type(attn.norm_q) is torch.nn.RMSNorm and type(attn.norm_k) is torch.nn.RMSNorm
                 and attn.norm_q.weight is not None and attn.norm_k.weight is not None
                 and attn.norm_q.weight.shape == (128,) and attn.norm_k.weight.shape == (128,)):
-            _sq_align = 128 if getattr(model, "_h3_sp8_sq_splits", None) is not None else 1024
+            _use_c9_split = (
+                os.environ.get("H3_QK_ROPE_V2", "0") == "1"
+                and bool(os.environ.get("H3_QUANT_A2A_SPLIT", "").strip())
+            )
+            _sq_align = 128 if (getattr(model, "_h3_sp8_sq_splits", None) is not None or _use_c9_split) else 1024
             if isinstance(hidden_states, QuantizedRows):
                 _x_shape = hidden_states.shape
                 _x_dev = hidden_states.q.device
                 _in_dim = _x_shape[2] if len(_x_shape) == 3 else -1
                 _qkv_ok = (_x_shape[0] == 1 and len(_x_shape) == 3 and _in_dim > 0
                            and (_x_shape[1] % _sq_align) == 0
+                           and (_sq_align != 128 or _x_shape[1] <= 32768)
                            and getattr(attn.to_q, "out_features", 0) == 7168
                            and rotary_emb[0].shape == (_x_shape[1], 96) and rotary_emb[0].dtype == torch.float32
                            and rotary_emb[1].shape == (_x_shape[1], 96) and rotary_emb[1].dtype == torch.float32
@@ -2239,7 +2244,9 @@ class AscendMiniMaxH3AttnProcessor:
                     )
             elif (tensors_ok(hidden_states) and hidden_states.ndim == 3
                   and hidden_states.shape[0] == 1
-                  and (hidden_states.shape[1] % _sq_align) == 0 and hidden_states.dtype == torch.bfloat16
+                  and (hidden_states.shape[1] % _sq_align) == 0
+                  and (_sq_align != 128 or hidden_states.shape[1] <= 32768)
+                  and hidden_states.dtype == torch.bfloat16
                   and getattr(attn.to_q, "out_features", 0) == 7168
                   and rotary_emb[0].shape == (hidden_states.shape[1], 96) and rotary_emb[0].dtype == torch.float32
                   and rotary_emb[1].shape == (hidden_states.shape[1], 96) and rotary_emb[1].dtype == torch.float32
@@ -2429,16 +2436,21 @@ class AscendMiniMaxH3AttnProcessor:
 
     @staticmethod
     def _call_vc_laser(qs_h, ks_h, qi_h, ki_h, vh_h, scale, S_padded, S_real, int8pv_magic=None):
+        if int8pv_magic is not None:
+            S_kv_pad = ki_h.size(2)
+            coeff, rf = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
+            rf.reshape(-1)[1 : 1 + int8pv_magic.numel()].copy_(int8pv_magic)
+            keys_arg = S_kv_pad if (S_kv_pad - S_real >= 256) else S_real
+            return torch.ops.vc_laser_quant_pv_runtime_cores.la(
+                qi_h, ki_h, vh_h, coeff, rf, scale, keys_arg, True,
+            )
         if S_padded - S_real >= 256:
             # VcLaser requires S_kv_padded - S_real < 256; slice K/V/ks_h to minimal 256-aligned valid tail.
-            # Note: use_int8_pv is strictly disabled when S_padded - S_real >= 256 so vh_h is always plain FP16 here.
             S_kv_pad = ((S_real + 255) // 256) * 256
             ks_h = ks_h[..., : S_kv_pad // 128].contiguous()
             ki_h = ki_h[:, :, :S_kv_pad, :].contiguous()
             vh_h = vh_h[:, :, :S_kv_pad, :].contiguous()
         coeff, rf = torch.ops.vc_laser_gain_head_cache.build_gains(qs_h, ks_h, scale)
-        if int8pv_magic is not None:
-            rf.reshape(-1)[1:2].copy_(int8pv_magic)
         return torch.ops.vc_laser_quant_pv_runtime_cores.la(
             qi_h, ki_h, vh_h, coeff, rf, scale, S_real, True,
         )
@@ -2588,40 +2600,44 @@ class AscendMiniMaxH3AttnProcessor:
                 int8_pv_sb, _min_step, _max_step, _max_layer, _min_layer, _p7_min_step, _k_group, _k_group_max_layer, _k_group_min_step, _i8_ready = _cfg
                 _blk_i = getattr(attn, "_block_idx", 0)
                 _step_i = getattr(model, "_h3_step_idx", 0) if model is not None else 0
+                _sb_tok = int8_pv_sb * 128 if int8_pv_sb in (8, 16, 32) else 4096
+                S_kv_pad = ((S_real + _sb_tok - 1) // _sb_tok) * _sb_tok if S_real > 0 else 0
                 use_int8_pv = (
                     _i8_ready
                     and int8_pv_sb in (8, 16, 32)
                     and B == 1
-                    and 4096 <= S_padded <= 131072
-                    and (S_padded - S_real) < 256
-                    and (S_padded % (int8_pv_sb * 128) == 0)
+                    and S_real > 0
+                    and 4096 <= S_kv_pad <= 262144
                     and (S_padded % 256 == 0)
                     and (_min_step <= _step_i <= _max_step)
                     and (_min_layer <= _blk_i < _max_layer)
                 )
                 use_p7 = use_int8_pv and (_step_i >= _p7_min_step)
                 use_kgroup = (
-                    use_int8_pv and is_uneven and _k_group > 1
+                    use_int8_pv and _k_group > 1
                     and (_blk_i < _k_group_max_layer)
                     and (_step_i >= _k_group_min_step)
                 )
                 if use_int8_pv:
                     _eff_sb = (100 + int8_pv_sb) if use_p7 else int8_pv_sb
                     _magic_tag = 0x49505700 if use_p7 else 0x49505600
-                    i8_key = (_eff_sb, S_padded, S_real)
+                    _wl_val = S_kv_pad - S_real
+                    i8_key = (_eff_sb, S_padded, S_kv_pad, S_real)
                     if pool.get("int8pv_key") != i8_key:
                         import struct as _struct
                         _magic_f32 = _struct.unpack("<f", _struct.pack("<I", _magic_tag | int8_pv_sb))[0]
+                        _wl_word = (0x574C0000 | _wl_val) if _wl_val >= 256 else 0
+                        _wl_f32 = _struct.unpack("<f", _struct.pack("<I", _wl_word))[0]
                         pool["int8pv_key"] = i8_key
-                        pool["int8pv_magic"] = torch.tensor([_magic_f32], dtype=torch.float32, device=x_q.device)
+                        pool["int8pv_magic"] = torch.tensor([_magic_f32, _wl_f32], dtype=torch.float32, device=x_q.device)
                         if sp_rank == 0:
-                            logger.info("H3_VC_INT8_PV_ACTIVE: fused=1 sb=%d p7=%d kg=%d S_padded=%d S_real=%d P=%d first_step=%d first_layer=%d",
-                                        int8_pv_sb, int(use_p7), _k_group if use_kgroup else 1, S_padded, S_real, P, _step_i, _blk_i)
+                            logger.info("H3_VC_INT8_PV_ACTIVE: fused=1 sb=%d p7=%d kg=%d S_padded=%d S_kv_pad=%d S_real=%d wl=%d P=%d first_step=%d first_layer=%d",
+                                        int8_pv_sb, int(use_p7), _k_group if use_kgroup else 1, S_padded, S_kv_pad, S_real, _wl_val, P, _step_i, _blk_i)
                     # Single fused Ascend C kernel: Q unpack + Q scale gather + zero-mean INT8 V quant + 128x128 transpose + V5/V6 metadata!
                     qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_int8v5_uneven(
                         pool["qi_r"], pool["vh_r"], P, splits, S_real, _eff_sb
                     )
-                elif not is_uneven:
+                elif not is_uneven and (Sq % 1024 == 0):
                     qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack(pool["qi_r"], pool["vh_r"], Sq)
                 else:
                     qi_h, vh_h, qs_h = quanta2a_ops.post_a2a_unpack_vq_pack_uneven(pool["qi_r"], pool["vh_r"], P, splits)
@@ -2631,10 +2647,12 @@ class AscendMiniMaxH3AttnProcessor:
                 n_chunks = len(split_chunks)
                 for ci, pc in enumerate(split_chunks):
                     wk_list[ci].wait()
-                    if not is_uneven:
+                    if use_int8_pv:
+                        k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_kgroup_uneven(
+                            pool["k_r"][ci], pc, splits, _k_group if use_kgroup else 1, out_sq=S_kv_pad, s_real=S_real
+                        )
+                    elif not is_uneven and (Sq % 1024 == 0):
                         k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack(pool["k_r"][ci], Sq)
-                    elif use_kgroup:
-                        k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_kgroup_uneven(pool["k_r"][ci], pc, splits, _k_group)
                     else:
                         k_h, ks_h = quanta2a_ops.post_a2a_unpack_k_pack_uneven(pool["k_r"][ci], pc, splits)
                     h_end = h_off + pc

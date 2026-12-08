@@ -143,8 +143,8 @@ def post_a2a_unpack_vq_int8v5_uneven(qi_r, vh_r, p_heads, sq_splits, s_real, sec
     )
 
 
-def post_a2a_unpack_k_pack_kgroup_uneven(ki_r, p_heads, splits, k_group_blks, *, blocks=40):
+def post_a2a_unpack_k_pack_kgroup_uneven(ki_r, p_heads, splits, k_group_blks, *, out_sq=0, s_real=0, blocks=40):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.post_a2a_unpack_k_pack_kgroup_uneven(
-        ki_r, int(p_heads), [int(x) for x in splits], int(k_group_blks), int(blocks)
+        ki_r, int(p_heads), [int(x) for x in splits], int(k_group_blks), int(out_sq), int(s_real), int(blocks)
     )

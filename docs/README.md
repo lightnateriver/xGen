@@ -14,6 +14,7 @@
 | 文生图和参考图编辑 | [H3-Image](H3-IMAGE.md) |
 | CUDA 默认方案、依赖和精度回退 | [CUDA](H3-CUDA.md) |
 | NPU 默认方案、VC 与融合算子安装 | [NPU](H3-NPU-DEFAULT.md) |
+| 查 v0.7.2-temp NPU 910B3 优化交接、编译启动与全量性能显存表 | [v0.7.2-temp 优化交接](H3-NPU-V072-HANDOFF.md) |
 | 启动 HTTP、提交任务和对接 MaaS | [在线服务](H3-ONLINE.md) |
 | 查配置优先级、组件开关和组合约束 | [统一配置](H3-CONFIGURATION.md) |
 | 查版本能力和迁移注意事项 | [版本与迁移](H3-VERSIONS.md) |

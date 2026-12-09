@@ -24,3 +24,4 @@ build f3 h3_partial_rope
 build f4 h3_phaa_layout
 build f4_preprocess h3_phaa_preprocess
 build f4_merge_quant h3_merge_quant
+build f5_quanta2a h3_quanta2a_ops

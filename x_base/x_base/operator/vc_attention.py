@@ -69,6 +69,33 @@ def _unsupported_reason(q, k, v, attn_mask, dropout_p, is_causal, scale):
     return None
 
 
+def _discover_repo_opt_dir() -> str:
+    """Locate a locally built dense VcLaser v6 override dir under <repo>/build/."""
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    build_dir = os.path.join(repo_root, "build")
+    if not os.path.isdir(build_dir):
+        return ""
+    candidates = []
+    try:
+        if hasattr(torch, "npu") and torch.npu.is_initialized():
+            soc_tag = str(torch.npu.get_device_name(torch.npu.current_device())).strip().lower()
+            if soc_tag:
+                candidates.append(os.path.join(build_dir, f"vclaser_int8pv_override_{soc_tag}"))
+    except Exception:
+        pass
+    candidates.append(os.path.join(build_dir, "vclaser_int8pv_override"))
+    for cand in candidates:
+        if _opp_dir_supports_int8pv(cand):
+            return cand
+    found = sorted(
+        os.path.join(build_dir, name)
+        for name in os.listdir(build_dir)
+        if name.startswith("vclaser_int8pv_override")
+        and _opp_dir_supports_int8pv(os.path.join(build_dir, name))
+    )
+    return found[0] if len(found) == 1 else ""
+
+
 class VCAttention:
     """Own optional dependency loading and bounded diagnostics for one manager."""
 
@@ -84,23 +111,24 @@ class VCAttention:
         self._initialized = True
         try:
             if os.environ.get("H3_VC_ATTN_OPT", "0") == "1":
-                opt_dir = os.environ.get(
-                    "H3_VC_ATTN_OPT_DIR",
-                    "/workspace/xgen-v071-b3-r2v5-20261207/vc_attn_opt/vc_laser_opt_override",
-                )
-                stock_dir = os.environ.get(
-                    "H3_VC_ATTN_STOCK_DIR",
-                    "/workspace/h3-v06-op-migration-20261112/vendor/build/ascend_expcast_install/1794481753179330398/attention_install/packages/vendors/vc_laser_quant_pv_runtime_cores",
-                )
-                if os.path.isdir(opt_dir):
+                opt_dir = os.environ.get("H3_VC_ATTN_OPT_DIR", "").strip()
+                if not opt_dir:
+                    opt_dir = _discover_repo_opt_dir()
+                stock_dir = os.environ.get("H3_VC_ATTN_STOCK_DIR", "").strip()
+                if opt_dir and os.path.isdir(opt_dir):
                     cur = [p for p in os.environ.get("ASCEND_CUSTOM_OPP_PATH", "").split(os.pathsep) if p]
-                    ordered = [opt_dir, stock_dir] + [p for p in cur if p not in (opt_dir, stock_dir)]
+                    prefix = [opt_dir]
+                    if stock_dir and os.path.isdir(stock_dir) and stock_dir != opt_dir:
+                        prefix.append(stock_dir)
+                    ordered = prefix + [p for p in cur if p not in prefix]
                     os.environ["ASCEND_CUSTOM_OPP_PATH"] = os.pathsep.join(ordered)
                     if _opp_dir_supports_int8pv(opt_dir):
                         global _VC_INT8PV_READY
                         _VC_INT8PV_READY = True
                     if os.environ.get("RANK", "0") == "0":
                         LOG.info("[VC_ATTENTION] H3_VC_ATTN_OPT=1 override=%s int8pv=%s", opt_dir, _opp_dir_supports_int8pv(opt_dir))
+                elif os.environ.get("RANK", "0") == "0":
+                    LOG.warning("[VC_ATTENTION] H3_VC_ATTN_OPT=1 but no valid override dir found (set H3_VC_ATTN_OPT_DIR or run tools/build_vclaser_int8pv_override.sh)")
             module = importlib.import_module("vc_attention")
             loaded = module.load_ascend_expcast()
             if not callable(loaded) or loaded.info.get("expcast") is not True:

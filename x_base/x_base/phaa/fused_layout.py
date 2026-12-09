@@ -44,7 +44,7 @@ def make_fused_layout_ops(query, *, heads, head_dim, sp_size, splits, padding,
     def merge_outputs(buffers):
         packed = storage["output"] if layout_kernel is not None else torch.stack(buffers)
         if merge_kernel is not None:
-            q, scale = merge_kernel.merge_quant(packed, blocks=caps.VECTOR_BLOCKS)
+            q, scale = merge_kernel.merge_quant(packed, blocks=caps.get_vector_blocks(packed.device))
             return QuantizedRows(q, scale, (B, S, width))
         result = torch.empty((B, S, width), device=query.device, dtype=query.dtype)
         layout_kernel.merge_back(packed, result)

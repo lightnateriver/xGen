@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import torch
+from .capabilities import get_vector_blocks
 from .loader import load_library
 
 _paths = {}
@@ -15,7 +16,8 @@ def library_path(cached=False):
     return Path(os.environ.get(env, Path(__file__).parent/'f2_nq2/build'/('lib'+stem+'.so'))).resolve()
 
 
-def norm_affine_quant(x, weight, scale, shift, indices, *, eps=1e-5, blocks=40, cached=False):
+def norm_affine_quant(x, weight, scale, shift, indices, *, eps=1e-5, blocks=None, cached=False):
+    blocks = get_vector_blocks(x.device) if blocks is None else int(blocks)
     if any(v.requires_grad for v in [x, weight, scale, shift]):
         raise ValueError('Experimental inference only; detach parameters explicitly')
     if cached and os.environ.get("H3_F2BC_FAST", "0") == "1" and x.dim() == 3 and x.size(2) <= 5376:
@@ -29,7 +31,8 @@ def norm_affine_quant(x, weight, scale, shift, indices, *, eps=1e-5, blocks=40, 
     return ns.fused(x, weight, scale, shift, indices, eps, blocks)
 
 
-def residual_norm_affine_quant(x, branch, gate, weight, scale, shift, indices, *, eps=1e-5, blocks=40, cached=True):
+def residual_norm_affine_quant(x, branch, gate, weight, scale, shift, indices, *, eps=1e-5, blocks=None, cached=True):
+    blocks = get_vector_blocks(x.device) if blocks is None else int(blocks)
     if any(v.requires_grad for v in [x, branch, gate, weight, scale, shift]):
         raise ValueError("Experimental inference only; detach parameters explicitly")
     if cached and os.environ.get("H3_F2BC_FAST", "0") == "1" and x.dim() == 3 and x.size(2) <= 5376:

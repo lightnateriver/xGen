@@ -1,6 +1,7 @@
 from pathlib import Path
 import os
 import torch
+from .capabilities import get_vector_blocks
 from .loader import load_library
 _loaded=False
 _vector_loaded=False
@@ -17,7 +18,8 @@ def library_path(implementation='scalar'):
     return Path(os.environ.get(env,Path(__file__).parent/'f1b/build'/name)).resolve()
 
 
-def swiglu_quantize(u,*,tile=2048,blocks=40,scale_mode=1):
+def swiglu_quantize(u,*,tile=2048,blocks=None,scale_mode=1):
+    blocks = get_vector_blocks(u.device) if blocks is None else int(blocks)
     global _loaded
     if not _loaded:
         path=library_path('scalar')
@@ -26,7 +28,8 @@ def swiglu_quantize(u,*,tile=2048,blocks=40,scale_mode=1):
     return torch.ops.h3_phaa_fusion_quant.swiglu_quantize(u,tile,blocks,scale_mode)
 
 
-def swiglu_quantize_vector(u,*,tile=2048,blocks=40,scale_mode=1):
+def swiglu_quantize_vector(u,*,tile=2048,blocks=None,scale_mode=1):
+    blocks = get_vector_blocks(u.device) if blocks is None else int(blocks)
     global _vector_loaded
     if not _vector_loaded:
         path=library_path('vector')
@@ -35,7 +38,8 @@ def swiglu_quantize_vector(u,*,tile=2048,blocks=40,scale_mode=1):
     return torch.ops.h3_phaa_fusion_quant_vector.swiglu_quantize(u,tile,blocks,scale_mode)
 
 
-def swiglu_quantize_reuse(u,*,tile=4096,blocks=40,scale_mode=1):
+def swiglu_quantize_reuse(u,*,tile=4096,blocks=None,scale_mode=1):
+    blocks = get_vector_blocks(u.device) if blocks is None else int(blocks)
     global _reuse_loaded
     if u.requires_grad: raise ValueError('Experimental inference-only F1b has no backward')
     if scale_mode == 1 and os.environ.get("H3_SWIGLU_FAST", "0") == "1" and u.dim() == 3 and u.size(2) <= 28672:

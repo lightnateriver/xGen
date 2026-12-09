@@ -76,6 +76,6 @@ def attention_with_preprocess(q, k, v, *, kernel_registry, diagnostics,
         return native(q, k, v, **kwargs)
     # Dispatch errors intentionally propagate; no fallback after partial work.
     result = attention(backend, q, k, v,
-                             lambda *values: kernel.preprocess(*values, tile=64, blocks=caps.VECTOR_BLOCKS))
+                             lambda *values: kernel.preprocess(*values, tile=64, blocks=caps.get_vector_blocks(q.device)))
     diagnostics.hit("laser_preprocess", f"shape={tuple(q.shape)}")
     return result

@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Run inside the existing Linux aarch64 CANN 9.1 / torch 2.10 / torch_npu environment.
+# Build all 8 Ascend C npu_fusion operator libraries for MiniMax-H3 on Linux aarch64
+# (Ascend 910B1 / 910B2 / 910B3 / 910C, CANN 9.1+ / torch 2.10 / torch_npu).
 # Usage: bash tools/build_h3_optimizations.sh
-# Override PYTHON and BUILD_JOBS if required. No device inference is launched here.
+# Optional overrides: PYTHON=python3 BUILD_JOBS=8 H3_NPU_ARCH=dav-2201
+# No device inference is launched here.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 KERNELS="$ROOT/x_base/x_base/operator/npu_fusion"
 PYTHON="${PYTHON:-python}"
+if ! command -v "$PYTHON" >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    PYTHON="python3"
+fi
 BUILD_JOBS="${BUILD_JOBS:-4}"
+export TORCH_DEVICE_BACKEND_AUTOLOAD=0
 : "${ASCEND_HOME_PATH:?Source the installed CANN set_env.sh first}"
 
 build() {

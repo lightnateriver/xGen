@@ -1,31 +1,34 @@
-# MiniMax-H3 Ascend 910B3 优化交接与性能验收文档（`v0.7.2-temp`）
+# MiniMax-H3 Ascend NPU（910B1 / 910B2 / 910B3 / 910C）优化交接与性能验收文档（`v0.7.2-temp`）
 
 [文档目录](README.md) · [NPU 默认方案与算子](H3-NPU-DEFAULT.md) · [视频快速开始](H3-VIDEO-QUICKSTART.md) · [统一配置](H3-CONFIGURATION.md)
 
-> **适用版本**：`v0.7.2-temp`（基于 `v0.7.1 @ 9f49ece` 演进，合入全 Shape 快路径泛化与稠密 INT8-PV / K-Group 算子栈）  
-> **硬件与软件栈**：8× Ascend 910B3（64 GiB HBM/卡，20 Cube / 40 AIV），CANN 9.1.0，PyTorch 2.10.0 + `torch_npu 2.10.0.post4`，`triton-ascend 3.2.2`  
+> **适用版本**：`v0.7.2-temp`（基于 `v0.7.1 @ 9f49ece` 演进，合入全 Shape 快路径泛化、稠密 `VcLaser v6` INT8-PV / K-Group 4096 源码以及多机型通用编译脚本）  
+> **支持硬件与软件栈**：
+> - **多机型通用**：Ascend **910B1**（24 Cube / 48 AIV）、**910B2 / 910B2C**（24 Cube / 48 AIV）、**910B3 / 910B4**（20 Cube / 40 AIV）、**910C**（`Ascend910_93*`，每 die 24 Cube / 48 AIV）；
+> - **基础验收环境**：8× Ascend 910B3（64 GiB HBM/卡），CANN 9.1.0（910C 支持 CANN 9.2.1+），PyTorch 2.10.0 + `torch_npu 2.10.0.post4+`，`triton-ascend 3.2.2`；
+> - **自动核数适配**：`npu_fusion` 运行时自动识别本机 AIV 核数（910B3 自动 `40` 核，910B1/910B2/910C 自动 `48` 核，可用 `H3_NPU_VECTOR_BLOCKS` 覆盖）；`VcLaser v6` 动态读取宿主 tiling 的 `GetCoreNumAic()`（20/24 核自适应）。
 > **核心原则**：**0 DiT Cache**（严格 20 步 DiT 计算）；所有新增优化开关默认 **OFF**（未配置环境变量时完全回退到原 `v0.7.1` 行为）；全量边界与画质/音频门控已验证。
 
 ---
 
 ## 一、快速上手：编译与启动指南
 
-### 1.1 编译自定义 Ascend C 算子库
+### 1.1 编译自定义 Ascend C 算子库（910B1 / 910B2 / 910B3 / 910C 通用）
 
-在目标 Ascend 910B（`dav-2201`）Linux aarch64 容器/主机环境中执行：
+在目标 Ascend NPU（`dav-2201`：910B1 / 910B2 / 910B3 / 910C 通用）Linux aarch64 容器/主机环境中执行：
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 python -m pip install --no-deps -e ./x_base -e ./x_diffusers
 
-# 一键编译全部 8 个 Ascend C 融合算子库（含 f5_quanta2a/build/libh3_quanta2a_ops.so）
-PYTHON=python BUILD_JOBS=4 bash tools/build_h3_optimizations.sh
+# 一键编译全部 8 个 Ascend C 融合算子库（自动屏蔽驱动初始化日志干扰，支持 1..64 AIV 核）
+PYTHON=python BUILD_JOBS=8 bash tools/build_h3_optimizations.sh
 
 # 仅增量重编 f5_quanta2a 时可用：
-# cmake -S x_base/x_base/operator/npu_fusion/f5_quanta2a \
+# TORCH_DEVICE_BACKEND_AUTOLOAD=0 cmake -S x_base/x_base/operator/npu_fusion/f5_quanta2a \
 #       -B x_base/x_base/operator/npu_fusion/f5_quanta2a/build \
 #       -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="$(command -v python)"
-# cmake --build x_base/x_base/operator/npu_fusion/f5_quanta2a/build -j4 --target h3_quanta2a_ops
+# cmake --build x_base/x_base/operator/npu_fusion/f5_quanta2a/build -j8 --target h3_quanta2a_ops
 ```
 
 验证编译产物：
@@ -35,7 +38,7 @@ ls -lh x_base/x_base/operator/npu_fusion/f5_quanta2a/build/libh3_quanta2a_ops.so
 XGEN_NPU_META=1 python x_base/tests/test_npu_fusion_meta.py
 ```
 
-### 1.2 安装 VC-Attention 与可选 `VcLaser v6` INT8-PV 覆盖算子
+### 1.2 安装 VC-Attention 与一键编译稠密 `VcLaser v6`（7b INT8-PV + K-4096）覆盖算子
 
 1. **基础 VC-Attention 安装**（同 [H3-NPU-DEFAULT.md](H3-NPU-DEFAULT.md#vc)）：
    ```bash
@@ -45,14 +48,25 @@ XGEN_NPU_META=1 python x_base/tests/test_npu_fusion_meta.py
    VC_ATTENTION_BUILD_DEVICE=0 VC_ATTENTION_BUILD_JOBS=4 \
      python -m pip install --no-deps --no-build-isolation -e .
    ```
-2. **稠密 INT8-PV + K-Group (`VcLaser v6`, `override_int8pv`) 覆盖注入**：
-   - `v0.7.2-temp` 的最优性能档（5s 5-ref **`43.03 s`**、`推单车` 23 项较 `v0.7.1` 平均 **`-30.7%`**）依赖隔离覆盖包 `override_int8pv`（含 `VcLaserQuantPvRuntimeCoresAttention` 8b/7b INT8-PV 核与任意 `0..4095` 尾块 `windowLen` 精确掩码，核文件 `.o` 大小 `119 KB`，`md5=73f13eb37bf052297ecdccb19f1cf952`）。
-   - 启动时通过环境变量注入隔离 OPP 目录（不污染系统 CANN 安装目录）：
+2. **从本仓库源码一键编译稠密 `VcLaser v6` (`7b/8b INT8-PV + K-Group 4096`) 隔离覆写包**：
+   - 纯源码已内置于 `x_base/x_base/operator/vc_laser_int8pv/`（支持 8b/7b INT8-PV 与任意 `0..4095` 尾块 `windowLen` 精确掩码；未设 magic 时 100% 回退原 FP16-PV 路径）；
+   - 一键脚本会自动探测本机 SoC（`Ascend910B1` / `Ascend910B2` / `Ascend910B3` / `Ascend910_9392`）并自动映射到对应 OPP 架构目录（`ascend910b` / `ascend910_93`），纯 CPU 调 `opc` 编译，不污染系统 CANN 目录：
+     ```bash
+     source /usr/local/Ascend/ascend-toolkit/set_env.sh
+     # 自动识别当前机型并输出到 ./build/vclaser_int8pv_override_<soc>
+     bash tools/build_vclaser_int8pv_override.sh
+
+     # 也可显式指定目标 SoC 与基础 vc_laser OPP 目录（支持跨机型交叉编译）：
+     # bash tools/build_vclaser_int8pv_override.sh \
+     #   --soc Ascend910B1 \
+     #   --stock-opp /path/to/packages/vendors/vc_laser_quant_pv_runtime_cores
+     ```
+   - 启动时启用覆盖目录（若产物就在默认 `./build/vclaser_int8pv_override_<soc>`，只需设置 `H3_VC_ATTN_OPT=1` 即可自动发现；也可显式指定路径）：
      ```bash
      export H3_VC_ATTN_OPT=1
-     export H3_VC_ATTN_OPT_DIR="/path/to/vc_attn_opt/override_int8pv"
+     export H3_VC_ATTN_OPT_DIR="$PWD/build/vclaser_int8pv_override_<soc>"
      ```
-   - **安全降级保障**：若未部署 `override_int8pv`（未设置 `H3_VC_ATTN_OPT_DIR` 或目录中缺少 `vc_laser_int8pv_vec.h`），`is_vc_int8pv_ready()` 自动返回 `False`，自动安全退回标准 FP16-PV `VcLaser`，同时仍完整保留 Cycle 1–10 全部常驻、量化通信、融合算子与 MP4 编码优化（5s 5-ref `~52.3 s`）。
+   - **安全降级保障**：若未编译或未部署覆盖目录（目录中缺少 `vc_laser_int8pv_vec.h`），`is_vc_int8pv_ready()` 自动返回 `False`，自动安全退回标准 FP16-PV `VcLaser`，同时仍完整保留 Cycle 1–10 全部常驻、量化通信、融合算子与 MP4 编码优化（910B3 5s 5-ref `~52.3 s`）。
 
 ### 1.3 推荐启动开关矩阵（按显存负载分 3 档）
 

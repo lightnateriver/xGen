@@ -161,7 +161,7 @@ def _h3_rope(model, q, k, c, s, fallback):
     if valid:
         kernel = model._h3_fusion_kernels.get("rope", q)
         if kernel is not None:
-            result = kernel.partial_rope_pair(q, k, c, s, tile_heads=32, blocks=caps.VECTOR_BLOCKS)
+            result = kernel.partial_rope_pair(q, k, c, s, tile_heads=32, blocks=caps.get_vector_blocks(q.device))
             model._h3_fusion_diagnostics.hit("rope", f"shape={tuple(q.shape)}")
             return result
     else:

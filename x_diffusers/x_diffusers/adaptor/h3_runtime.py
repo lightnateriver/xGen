@@ -8,6 +8,8 @@ import logging
 import os
 import time
 
+from x_diffusers.framework.h3_config import H3_KEEP_STEPS_DISABLED, h3_keep_steps_disabled
+
 from .validation import h3_schedule_points as schedule_points
 
 logger = logging.getLogger(__name__)
@@ -135,8 +137,8 @@ def run_video_request(pipe, args, parameters, *, output):
         if residency is None:
             raise RuntimeError("Automatic NPU residency was not installed on this pipeline")
     reference_context = nullcontext()
-    keep_steps = getattr(args, "h3_keep_steps", None)
-    if keep_steps is not None:
+    keep_steps = getattr(args, "h3_keep_steps", H3_KEEP_STEPS_DISABLED)
+    if not h3_keep_steps_disabled(keep_steps):
         from x_base.device import device_type
 
         if device_type() != "npu":

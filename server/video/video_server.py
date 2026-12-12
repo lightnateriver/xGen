@@ -53,6 +53,7 @@ from x_diffusers.adaptor.config import H3_REFERENCE_MAX_FILES as MAX_FILES
 from x_diffusers.adaptor.validation import h3_reference_conditioning as reference_conditioning
 from x_diffusers.adaptor.load_pipe import load_pipe, load_v2v_pipe, update_pipe, pipe_to_device, load_seedvr2_pipe, update_lora
 from x_diffusers.adaptor.infer_tools import InferenceManager, GUIDANCE_SCALE_MAP
+from x_diffusers.framework.h3_config import H3_KEEP_STEPS_DISABLED, h3_keep_steps_disabled
 from x_diffusers.framework.vae.wan import vfi
 from x_diffusers.framework.vae.IFRNet_S_arch import IRFNet_S
 from x_base import infer_info
@@ -1643,15 +1644,20 @@ class VideoGenerationService:
         first_frame, last_frame = self._validate_mmh3_frame_fields(data, task_type, errors)
         ref_path = self._validate_mmh3_ref_path(data, task_type, errors)
 
-        keep_steps_default = self.default_config.get('h3_keep_steps') if task_type == 'ref2va' else None
+        keep_steps_default = H3_KEEP_STEPS_DISABLED
+        if task_type == 'ref2va':
+            keep_steps_default = self.default_config.get('h3_keep_steps', keep_steps_default)
         keep_steps = data.get('h3_keep_steps', keep_steps_default)
-        if keep_steps is not None:
+        if not h3_keep_steps_disabled(keep_steps):
             if task_type != 'ref2va':
                 errors.append("h3_keep_steps requires task_type='ref2va'")
             elif device_type() != 'npu':
                 errors.append("h3_keep_steps requires NPU")
             elif type(keep_steps) is not int or (type(steps) is int and not 1 <= keep_steps <= steps):
-                errors.append("h3_keep_steps must be an integer between 1 and num_inference_steps, or null")
+                errors.append(
+                    "h3_keep_steps must be an integer between 1 and num_inference_steps, "
+                    f"{H3_KEEP_STEPS_DISABLED}, or null"
+                )
 
         audio_save_path = data.get('audio_save_path', '')
         if audio_save_path and not isinstance(audio_save_path, str):
@@ -3688,7 +3694,8 @@ def main():
 
     from x_diffusers.adaptor.config import add_h3_aliases as add_aliases
     add_aliases(parser)
-    args = parser.parse_args()
+    # Resolve omitted keep_steps after loading the deployment configuration.
+    args = parser.parse_args(namespace=argparse.Namespace(h3_keep_steps=None))
     if args.maas and (args.maas_queue_capacity < 1 or args.maas_queue_timeout_s < 1):
         parser.error('MaaS queue capacity and timeout must be positive')
     if not args.maas and (args.maas_mock_backends or args.maas_state_dir):
@@ -3702,6 +3709,8 @@ def main():
     if args.config and os.path.isfile(args.config):
         with open(args.config, encoding='utf-8') as config_file:
             startup_config = json.load(config_file)
+    if args.h3_keep_steps is None:
+        args.h3_keep_steps = startup_config.get('h3_keep_steps', H3_KEEP_STEPS_DISABLED)
     preset = args.h3_cuda_preset if args.h3_cuda_preset is not None else startup_config.get('h3_cuda_preset')
     if (args.model or startup_config.get('model')) == 'MiniMax-H3' and device_type() == 'cuda':
         from types import SimpleNamespace

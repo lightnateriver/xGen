@@ -11,6 +11,8 @@ H3_REFERENCE_IMAGE_RESIZE_DEFAULT = "max"
 
 import argparse
 
+from x_diffusers.framework.h3_config import H3_KEEP_STEPS_DISABLED
+
 H3_VAE_BACKENDS = ("legacy", "partition", "tiles")
 H3_CUDA_PRESETS = ("none", "sage-fp8-full-parallel")
 H3_CUDA_BOOL_OPTIONS = (
@@ -814,8 +816,11 @@ def add_h3_aliases(parser):
     """Aliases use one argparse destination and preserve explicit --no-* values."""
     if "--h3_keep_steps" not in parser._option_string_actions:
         parser.add_argument(
-            "--h3_keep_steps", "--keep_steps", type=int, default=None,
-            help="Ref2VA on NPU: retain video reference frames for these leading DiT steps.",
+            "--h3_keep_steps", "--keep_steps", type=int, default=H3_KEEP_STEPS_DISABLED,
+            help=(
+                "Ref2VA on NPU: retain video reference frames for these leading DiT steps. "
+                f"{H3_KEEP_STEPS_DISABLED} disables this feature and is the default."
+            ),
         )
     if "--h3_condition_overlap" not in parser._option_string_actions:
         parser.add_argument(

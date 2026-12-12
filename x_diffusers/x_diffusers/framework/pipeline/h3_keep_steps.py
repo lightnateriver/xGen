@@ -16,6 +16,8 @@ from diffusers.modular_pipelines.minimax_h3.denoise import (
 from diffusers.modular_pipelines.minimax_h3.encoders import MiniMaxH3Ref2VATextEncoderStep
 from diffusers.modular_pipelines.minimax_h3.references import MiniMaxH3AudioReference
 
+from ..h3_config import H3_KEEP_STEPS_DISABLED, h3_keep_steps_disabled
+
 log = logging.getLogger(__name__)
 _REQUEST = ContextVar("h3_keep_steps_request", default=None)
 _LAYOUT_FIELDS = ("position_ids", "token_tags", "video_indices", "audio_indices", "text_indices")
@@ -31,14 +33,20 @@ class KeepStepsRequest:
 
 @contextmanager
 def keep_steps_request(keep_steps, total_steps, references):
-    if type(keep_steps) is not int or not 1 <= keep_steps <= total_steps:
-        raise ValueError(f"h3_keep_steps must be an integer from 1 to {total_steps}")
-    if not any(reference.kind in {"video", "image"} for reference in references):
-        raise ValueError("h3_keep_steps requires a Ref2VA request")
-    has_video = any(reference.kind == "video" for reference in references)
-    if not has_video:
-        log.info("H3_KEEP_STEPS effective=false reason=image_only requested=%s", keep_steps)
-    request = KeepStepsRequest(keep_steps) if has_video and keep_steps < total_steps else None
+    request = None
+    if not h3_keep_steps_disabled(keep_steps):
+        if type(keep_steps) is not int or not 1 <= keep_steps <= total_steps:
+            raise ValueError(
+                f"h3_keep_steps must be an integer from 1 to {total_steps}, "
+                f"or {H3_KEEP_STEPS_DISABLED} to disable"
+            )
+        if not any(reference.kind in {"video", "image"} for reference in references):
+            raise ValueError("h3_keep_steps requires a Ref2VA request")
+        has_video = any(reference.kind == "video" for reference in references)
+        if has_video and keep_steps < total_steps:
+            request = KeepStepsRequest(keep_steps)
+        if not has_video:
+            log.info("H3_KEEP_STEPS effective=false reason=image_only requested=%s", keep_steps)
     token = _REQUEST.set(request)
     try:
         yield

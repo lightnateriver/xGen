@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from x_diffusers.adaptor.config import parse_args
 from x_diffusers.framework.pipeline.h3_keep_steps import (
     MiniMaxH3Ref2VAPrepareLayoutStep,
     ReducedLayout,
@@ -14,10 +15,23 @@ from x_diffusers.framework.pipeline.h3_keep_steps import (
 )
 
 
-def test_keep_steps_validates_bounds_and_accepts_the_full_schedule():
+def test_keep_steps_defaults_to_100_and_accepts_explicit_6():
+    assert parse_args(argv=[], bootstrap_environment=False).h3_keep_steps == 100
+    assert parse_args(argv=["--keep_steps", "6"], bootstrap_environment=False).h3_keep_steps == 6
+
+
+@pytest.mark.parametrize("total_steps", [20, 100, 200])
+def test_keep_steps_100_disables_reference_compaction_for_any_schedule(total_steps):
+    refs = [SimpleNamespace(kind="video")]
+    with keep_steps_request(100, total_steps, refs):
+        assert _REQUEST.get() is None
+
+
+@pytest.mark.parametrize("invalid", [21, 100.0])
+def test_keep_steps_validates_bounds_and_accepts_the_full_schedule(invalid):
     refs = [SimpleNamespace(kind="video")]
     with pytest.raises(ValueError, match="from 1 to 20"):
-        with keep_steps_request(21, 20, refs):
+        with keep_steps_request(invalid, 20, refs):
             pass
     with keep_steps_request(20, 20, refs):
         assert _REQUEST.get() is None

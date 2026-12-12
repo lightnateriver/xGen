@@ -112,7 +112,7 @@ RTX 5090 Ref2VA 遇到条件 FFN 显存压力时，可显式设置分块大小�
 
 ## NPU Ref2VA keep_steps
 
-MiniMax-H3 Base 的 NPU Ref2VA 支持 `--h3_keep_steps 6`。前 6 次 DiT 使用完整参考条件。从第 7 步起移除参考视频画面，使用根据剩余素材重新编码的文本条件，并保留参考图片、参考音频和当前生成 latent。纯图片 Ref2VA 维持完整去噪。HTTP 请求可通过 `h3_keep_steps` 指定步数，传 `null` 可关闭服务启动时配置的默认值。包含视频参考的输出应按场景验收画面和声音。
+默认 `h3_keep_steps=100`，在任意去噪步数下关闭参考视频画面裁剪。MiniMax-H3 Base 的 NPU Ref2VA 可显式传 `--h3_keep_steps 6`，前 6 次 DiT 使用完整参考条件。从第 7 步起移除参考视频画面，使用根据剩余素材重新编码的文本条件，并保留参考图片、参考音频和当前生成 latent。纯图片 Ref2VA 维持完整去噪。HTTP 请求可通过 `h3_keep_steps` 指定步数，传 `100` 或 `null` 均可关闭裁剪。包含视频参考的输出应按场景验收画面和声音。
 
 <a id="adaln"></a>
 ## AdaLN 表和 owner

@@ -15,6 +15,7 @@ from vllm_omni.diffusion.models.minimax_h3.pipeline_minimax_h3 import (
 
 from .dit import REQUEST, RequestState, XGenDiT, accelerate_blocks
 from .vae import install_vae
+from .padding import sp8_padded_length
 
 logger = logging.getLogger("vllm_omni.xgen")
 
@@ -40,7 +41,7 @@ def aligned_length(kw):
     else:
         return None
     length = int(packed["seq_len"])
-    return (length + 4095) // 4096 * 4096 if 4096 <= length <= 262144 else None
+    return sp8_padded_length(length)
 
 
 class CompatiblePipeline(MiniMaxH3Pipeline):

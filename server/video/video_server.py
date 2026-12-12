@@ -1140,7 +1140,7 @@ class VideoGenerationService:
         # MiniMax-H3 specific
         'model', 'task_type', 'first_frame', 'last_frame',
         'ref_path', 'audio_save_path', 'attention_sparse',
-        'enable_audio', 'duration', 'aspect_ratio',
+        'enable_audio', 'duration', 'aspect_ratio', 'h3_keep_steps',
     }
 
     def _validate_prompt(self, data: Dict[str, Any], errors: List[str]) -> Optional[str]:
@@ -1643,6 +1643,16 @@ class VideoGenerationService:
         first_frame, last_frame = self._validate_mmh3_frame_fields(data, task_type, errors)
         ref_path = self._validate_mmh3_ref_path(data, task_type, errors)
 
+        keep_steps_default = self.default_config.get('h3_keep_steps') if task_type == 'ref2va' else None
+        keep_steps = data.get('h3_keep_steps', keep_steps_default)
+        if keep_steps is not None:
+            if task_type != 'ref2va':
+                errors.append("h3_keep_steps requires task_type='ref2va'")
+            elif device_type() != 'npu':
+                errors.append("h3_keep_steps requires NPU")
+            elif type(keep_steps) is not int or (type(steps) is int and not 1 <= keep_steps <= steps):
+                errors.append("h3_keep_steps must be an integer between 1 and num_inference_steps, or null")
+
         audio_save_path = data.get('audio_save_path', '')
         if audio_save_path and not isinstance(audio_save_path, str):
             errors.append("audio_save_path must be a string")
@@ -1681,6 +1691,8 @@ class VideoGenerationService:
             'enable_audio': enable_audio,
             'adopt_sr': adopt_sr,
         }
+        if 'h3_keep_steps' in data:
+            validated_data['h3_keep_steps'] = keep_steps
         if data.get('save_path'):
             validated_data['save_path'] = data['save_path']
 
@@ -2709,6 +2721,10 @@ class VideoGenerationService:
             # MiniMax-H3 specific params from request
             if data.get('task_type'):
                 config['task_type'] = data['task_type']
+            if config.get('task_type') != 'ref2va':
+                config.pop('h3_keep_steps', None)
+            elif 'h3_keep_steps' in data:
+                config['h3_keep_steps'] = data['h3_keep_steps']
             from types import SimpleNamespace
             from x_diffusers.adaptor.validation import h3_reference_image_resize_mode
 
@@ -3393,6 +3409,7 @@ class VideoGenerationService:
             "height": 1080,
             "frames": 16 * duration + 1,
             "num_inference_steps": warmup_steps,
+            "h3_keep_steps": None,
             "seed": 0,
             "duration": duration,
             "guidance_scale": 3.5,
@@ -3444,12 +3461,13 @@ def _apply_ten_second_config_args(args) -> None:
 
 def _apply_mmh3_config(service: VideoGenerationService, args, rank: int) -> None:
     """Apply MiniMax-H3 specific command line arguments."""
-    from x_diffusers.adaptor.config import H3_CUDA_STARTUP_OPTIONS as STARTUP_OPTIONS
-    for name in ('atten', 'h3_vae_backend', 'h3_vae_model_path', 'h3_reference_image_short_edge'):
+    from x_diffusers.adaptor.config import H3_CUDA_STARTUP_OPTIONS
+
+    for name in ('atten', 'h3_vae_backend', 'h3_vae_model_path', 'h3_reference_image_short_edge', 'h3_keep_steps'):
         value = getattr(args, name, None)
         if value is not None:
             service.default_config[name] = value
-    for name in STARTUP_OPTIONS + ('h3_parallel_mode', 'h3_dit_tp', 'h3_tp_comm', 'h3_cp_comm',
+    for name in H3_CUDA_STARTUP_OPTIONS + ('h3_parallel_mode', 'h3_dit_tp', 'h3_tp_comm', 'h3_cp_comm',
                                    'h3_tp_comm_chunk_elements', 'h3_parallel_warmup_mib',
                                    'h3_reference_image_resize_mode'):
         value = getattr(args, name, None)

@@ -134,7 +134,20 @@ def run_video_request(pipe, args, parameters, *, output):
         residency = getattr(pipe, "_h3_npu_residency", None)
         if residency is None:
             raise RuntimeError("Automatic NPU residency was not installed on this pipeline")
+    reference_context = nullcontext()
+    keep_steps = getattr(args, "h3_keep_steps", None)
+    if keep_steps is not None:
+        from x_base.device import device_type
+
+        if device_type() != "npu":
+            raise ValueError("H3 keep_steps requires NPU")
+        from x_diffusers.framework.pipeline.h3_keep_steps import keep_steps_request
+
+        reference_context = keep_steps_request(
+            keep_steps, args.num_inference_steps, parameters.get("references") or (),
+        )
     with (
+        reference_context,
         residency.request() if residency is not None else nullcontext(),
         base_temporal_padding(pipe, parameters["num_frames"]),
         fusion_context(transformer),

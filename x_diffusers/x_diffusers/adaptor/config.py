@@ -812,6 +812,11 @@ def add_h3_cuda_arguments(parser, *, service=False):
 
 def add_h3_aliases(parser):
     """Aliases use one argparse destination and preserve explicit --no-* values."""
+    if "--h3_keep_steps" not in parser._option_string_actions:
+        parser.add_argument(
+            "--h3_keep_steps", "--keep_steps", type=int, default=None,
+            help="Ref2VA on NPU: retain video reference frames for these leading DiT steps.",
+        )
     if "--h3_condition_overlap" not in parser._option_string_actions:
         parser.add_argument(
             "--h3_condition_overlap",

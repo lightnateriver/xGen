@@ -412,6 +412,10 @@ def install_reference_setup(pipe):
         elif isinstance(block, MiniMaxH3SetTimestepsStep):
             blocks.sub_blocks[name] = _make_fast_set_timesteps_step()
     if found_setup:
+        if device_type() == "npu":
+            from .h3_keep_steps import install_keep_steps
+
+            install_keep_steps(blocks)
         pipe._blocks = blocks
         return
     raise RuntimeError(

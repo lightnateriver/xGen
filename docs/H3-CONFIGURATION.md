@@ -110,6 +110,10 @@ RTX 5090 Ref2VA 遇到条件 FFN 显存压力时，可显式设置分块大小�
 
 默认 CUDA 全并行预设为同步 FP8 peer 包选择 Align16。设置 `XGEN_PHAA_FP8_ALIGN16=0` 并重启可单独关闭；所有 rank 必须一致。NPU、BF16 传输和独立异步 FP8 实现不使用此布局。需要 BF16 通信时显式关闭 PHAA FP8 和直接打包，或选择不启用它们的配置；线性层量化不隐式决定通信精度。
 
+## NPU Ref2VA keep_steps
+
+MiniMax-H3 Base 的 NPU Ref2VA 支持 `--h3_keep_steps 6`。前 6 次 DiT 使用完整参考条件。从第 7 步起移除参考视频画面，使用根据剩余素材重新编码的文本条件，并保留参考图片、参考音频和当前生成 latent。纯图片 Ref2VA 维持完整去噪。HTTP 请求可通过 `h3_keep_steps` 指定步数，传 `null` 可关闭服务启动时配置的默认值。包含视频参考的输出应按场景验收画面和声音。
+
 <a id="adaln"></a>
 ## AdaLN 表和 owner
 

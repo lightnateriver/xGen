@@ -1056,6 +1056,8 @@ def h3_refiner_model_key(args):
 def validate_h3_refiner_settings(args):
     if not getattr(args, "h3_refiner", False):
         return None
+    if getattr(args, "h3_keep_steps", None) is not None:
+        raise ValueError("h3_keep_steps requires the standalone NPU Ref2VA pipeline")
     if args.model != "MiniMax-H3" or args.task_type not in ("t2va", "fl2va", "ref2va"):
         raise ValueError("H3 Refiner requires MiniMax-H3 t2va/fl2va/ref2va")
     cuda = os.environ.get("XGEN_DEVICE", "npu") == "cuda"
@@ -1612,6 +1614,8 @@ def configure_h3_refiner_args(config, data, args):
 
 def validate_h3_refiner_request(service, data, errors, warnings):
     """Reuse existing prompt/media validators; add only the enabled feature's bounds."""
+    if data.get('h3_keep_steps') is not None:
+        errors.append('h3_keep_steps requires the standalone NPU Ref2VA pipeline')
     prompt = service._validate_prompt(data, errors)
     task = data.get('task_type', service.default_config.get('task_type', 't2va'))
     if task != service.default_config.get('task_type', 't2va'):

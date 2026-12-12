@@ -8,6 +8,16 @@ from .loader import load_library
 _loaded_path = None
 
 
+def load_from_path(path):
+    """Select a packaged binary before invoking the shared xGen operators."""
+    global _loaded_path
+    path = Path(path).resolve()
+    if _loaded_path is not None and path != _loaded_path:
+        raise RuntimeError(f"H3 operators already loaded from {_loaded_path}")
+    load_library(str(path))
+    _loaded_path = path
+
+
 def _ensure_loaded():
     global _loaded_path
     if _loaded_path is None:
@@ -15,8 +25,7 @@ def _ensure_loaded():
             "H3_QUANTA2A_OPS_LIBRARY",
             Path(__file__).parent / "f5_quanta2a/build/libh3_quanta2a_ops.so",
         )).resolve()
-        load_library(str(path))
-        _loaded_path = path
+        load_from_path(path)
 
 
 def _resolve_blocks(blocks, tensor=None) -> int:
@@ -66,6 +75,11 @@ def f2bc_fast_res(x, branch, gate, weight, scale, shift, indices, *, eps=1e-5, b
 def swiglu_fast(u, *, tile=4800, blocks=None):
     _ensure_loaded()
     return torch.ops.h3_quanta2a_ops.swiglu_fast(u, int(tile), _resolve_blocks(blocks, u))
+
+
+def swiglu_gate_first(u, *, tile=4800, blocks=None):
+    _ensure_loaded()
+    return torch.ops.h3_quanta2a_ops.swiglu_gate_first(u, int(tile), _resolve_blocks(blocks, u))
 
 
 def vae_qknorm_rope_bnsd(q, k, v, cos, sin, *, eps=1e-5, blocks=None):

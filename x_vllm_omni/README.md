@@ -1,5 +1,7 @@
 # xGen MiniMax-H3 backend for vLLM-Omni
 
+For the tested V0.7.3 recipe, see the [8 × 910B3 handoff](../docs/H3-NPU-V073-HANDOFF.md#omni), [server launcher](../tools/h3_sp8/omni.sh) and [multipart client](../tools/h3_sp8/request.py). V0.7.3 names the Git branch. The tested wheel identifies itself as `0.7.2.dev36`.
+
 This plugin targets the MiniMax-H3 Base video pipeline in vLLM-Omni `v0.35.0rc1` on a single 8 × Ascend 910B3 host. It registers the existing `MiniMaxH3Pipeline` and `MiniMaxH3ModularPipeline` architecture names through `vllm_omni.general_plugins`. Existing model directories, clients, URLs and multipart requests stay the same. The separate LongCat patch is unrelated. This adapter does not register a separate disaggregated decoder or change non-H3 model registrations.
 
 ## Use an existing installation

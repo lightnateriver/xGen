@@ -2,6 +2,10 @@
 
 本目录维护环境采集、权重转换、离线模型资产准备和独立评测。模型机制、组件装配和请求执行分别由 x_base、framework、adaptor 负责，见 [架构](../docs/ARCHITECTURE.md)。
 
+## V0.7.3 八卡 Ref2VA
+
+[复现交接](../docs/H3-NPU-V073-HANDOFF.md)说明两套环境和实测口径。[独立版](h3_sp8/xgen.sh)提供五图性能配置和三组对照配置。[Omni 服务](h3_sp8/omni.sh)与[请求](h3_sp8/request.py)放在两个终端运行。结束后执行[校验](h3_sp8/verify.py)核对算子命中、文件与耗时。
+
 ## CUDA 和 NPU 环境采集
 
 在实际部署的容器和 Python 环境中执行：

@@ -4,7 +4,7 @@
 
 安装和资产准备集中在模型文档，运行命令集中在视频、图像和在线指南；设备差异与开关分开说明。源码目录按模型组织，文档按使用任务和职责组织。
 
-当前推荐的 MiniMax-H3 视频启动脚本为 [`infer_minimax_h3_ref2va_cuda5090.sh`](../example/diffusers/scripts/infer_minimax_h3_ref2va_cuda5090.sh)（RTX 5090）和 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)（NPU B3）。两者当前使用八卡 Ref2VA 配置；参数、素材和配套 JSON 见[推荐脚本说明](H3-VIDEO-QUICKSTART.md#hardware-profiles)。
+**V0.7.3 的 8 × 910B3 性能复现**从[独立 xGen 与 Omni + xGen 交接](H3-NPU-V073-HANDOFF.md)开始。通用单次生成可使用 [5090 脚本](../example/diffusers/scripts/infer_minimax_h3_ref2va_cuda5090.sh) 和 [NPU B3 脚本](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)。参数、素材和配套 JSON 见[视频指南](H3-VIDEO-QUICKSTART.md#hardware-profiles)。
 
 | 需要做什么 | 文档 |
 |---|---|

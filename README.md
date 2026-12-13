@@ -2,7 +2,7 @@
 
 xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令行、HTTP 和集成适配。MiniMax-H3 支持文字、首尾帧及图片/视频/音频参考生成；H3-Image 提供独立的图像生成与编辑。
 
-[八卡实测](#h3-results) · [Omni 架构](#h3-backend) · [独立 xGen](#h3-standalone) · [Omni + xGen](#h3-omni) · [Agent 复现交接](docs/H3-NPU-V073-HANDOFF.md) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
+[八卡实测](#h3-results) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [独立启动](#h3-standalone) · [Omni + xGen](#h3-omni) · [Agent 复现交接](docs/H3-NPU-V073-HANDOFF.md) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
 
 <a id="h3-results"></a>
 ## V0.7.3 · MiniMax-H3 八卡性能
@@ -34,24 +34,19 @@ Base Ref2VA，SP8，1344 × 768，24 fps，124 / 243 帧，Euler 20 步，seed 4
 
 独立 xGen 在[历史 rain 五图 5 秒测试](docs/H3-NPU-V072-HANDOFF.md)中，单次最低 42.982 s，三次正式中位数 43.177 s，DiT 中位数 38.617 s。本次 `peak` 让文本编码器常驻并重叠条件编码。三组对照采用可连续跑混合输入的 `matched` 配方，文本编码器按需加载。**2.06%～4.22%** 是对照配置下的差距。以上数据只覆盖单请求热态，不能直接推算并发吞吐、冷启动或更长视频。
 
-<a id="h3-backend"></a>
-## Omni 如何使用 xGen
+<a id="xgen-architecture"></a>
+## xGen 独立推理架构
 
-```mermaid
-flowchart LR
-    A["已有客户端"] --> B["vLLM-Omni v0.35.0rc1<br/>HTTP、请求调度、8 个 worker"]
-    B --> C["H3 注册表<br/>vllm_omni.general_plugins"]
-    C -->|未启用| D["原生 Omni H3"]
-    C -->|performance| E["xGen DiT<br/>W8A8、SP8、VcLaser v6"]
-    C -->|compatible| F["原生 Omni DiT"]
-    E --> G["视频 VAE 分块解码<br/>Omni 音频与 MP4 封装"]
-    F --> G
-    G --> H["原接口返回视频"]
-    D --> H
-    I["独立 xGen<br/>torchrun + Diffusers"] --> J["本地 MP4"]
-    K["x_base 共享算子源码"] -.-> E
-    K -.-> I
-```
+命令行和 HTTP 服务共用 [x_diffusers](x_diffusers/README.md)。`adaptor` 负责校验参数、装配模型和放置权重，`framework` 执行条件编码、去噪和解码。ComfyUI 通过自己的适配层调用同一套 [x_base](x_base/README.md) 并行通信与计算算子。
+
+[![xGen 独立推理架构。命令行和 HTTP 通过 x_diffusers 执行模型，ComfyUI 通过 x_comfyui 集成，两条路径共享 x_base 并支持 GPU 和 NPU。](docs/assets/xgen-architecture.svg)](docs/assets/xgen-architecture.svg)
+
+<a id="h3-backend"></a>
+## xGen 如何接入 vLLM-Omni
+
+以 MiniMax-H3 的 `performance` 模式为例。左侧是服务启动时的插件注册流程，右侧是一次视频请求的执行路径。客户端仍通过 `POST /v1/videos/sync` 收到 MP4。
+
+[![xGen 作为 vLLM-Omni 后端。插件在启动时注册 H3 Pipeline，在 Omni worker 内加速 DiT 和视频 VAE，Omni 负责请求调度、音频解码与 MP4 封装。](docs/assets/xgen-omni-backend.svg)](docs/assets/xgen-omni-backend.svg)
 
 - **接入点**　[插件](x_vllm_omni/x_vllm_omni/plugin.py)在 Omni worker 内注册 `MiniMaxH3Pipeline` 和 `MiniMaxH3ModularPipeline`。Omni 管理加载、提示词、采样器、通信组和响应。无需另起 xGen 服务，也无需修改客户端或 Omni 源文件。
 - **性能路径**　[DiT](x_vllm_omni/x_vllm_omni/dit.py)使用 QuantA2A、VcLaser v6 和融合算子。[驻留管理](x_vllm_omni/x_vllm_omni/resident.py)复用 NZ 格式权重，按实际时间步精确预计算 AdaLN，保留 CPU 主权重。[视频 VAE](x_vllm_omni/x_vllm_omni/vae.py)成对处理时间分块并批处理空间 tile。完整执行 20 步。

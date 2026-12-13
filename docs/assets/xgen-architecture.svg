@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="882" viewBox="0 0 1200 882" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">xGen 独立推理架构</title>
+  <desc id="desc">CLI 和 HTTP 通过 x_diffusers 的 adaptor 装配模型，framework 完成条件编码、DiT 去噪和 VAE 解码。ComfyUI 拥有独立的适配层，两条路径共用 x_base 的并行通信、算子、缓存与设备接口，按平台使用 NVIDIA GPU 或昇腾 NPU。</desc>
+  <style>
+    text { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", Arial, sans-serif; }
+    .code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+  </style>
+  <rect x="1" y="1" width="1198" height="880" rx="24" fill="#F7FAFE" stroke="#D2DFEA" stroke-width="1.7"/>
+  <g id="heading">
+    <g transform="translate(37 25)" stroke-linejoin="round" stroke-width="2.5">
+      <path d="M1 33 26 19 51 33 26 47Z" fill="#C6E8E1" stroke="#0A816D"/>
+      <path d="M1 24 26 10 51 24 26 38Z" fill="white" stroke="#456995"/>
+      <path d="M1 15 26 1 51 15 26 29Z" fill="#BCD8FF" stroke="#295FA7"/>
+      <path d="M16 15 26 9.5 36 15 26 20.5Z" fill="#346FC3"/>
+    </g>
+    <text x="106" y="61" text-anchor="start" font-size="35" font-weight="700" fill="#142E46">xGen 独立推理架构</text>
+    <g transform="translate(890 36) rotate(90)" fill="#516F88"><path d="M0 0H19" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M27 0l-11-6.3v12.6z"/></g>
+    <text x="912" y="57" text-anchor="start" font-size="20" font-weight="550" fill="#425D76">模块依赖</text>
+    <g transform="translate(1038 50) rotate(0)" fill="#245AA6"><path d="M0 0H23" fill="none" stroke="#245AA6" stroke-width="2.8"/><path d="M31 0l-11-6.3v12.6z"/></g>
+    <text x="1083" y="57" text-anchor="start" font-size="20" font-weight="550" fill="#425D76">处理顺序</text>
+    <path d="M36 90L1164 90" fill="none" stroke="#D2DFEA" stroke-width="1.6"/>
+  </g>
+  <g id="entry-points">
+    <rect x="36" y="114" width="400" height="88" rx="16" fill="#FFFFFF" stroke="#D2DFEA" stroke-width="1.7"/>
+    <rect x="53" y="131" width="54" height="54" rx="13" fill="#EBF3FF" stroke="#EBF3FF" stroke-width="0"/>
+    <g transform="translate(63 141) scale(1.05)" fill="none" stroke="#245AA6" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="29" height="25" rx="4"/><path d="M2 10h28M7 15l4 4-4 4m8 0h8M6 6.6h.5m4 0h.5"/></g>
+    <text x="124" y="151" text-anchor="start" font-size="24" font-weight="700" fill="#142E46">命令行推理</text>
+    <text x="124" y="181" text-anchor="start" font-size="19" font-weight="500" fill="#425D76">example/diffusers</text>
+    <rect x="458" y="114" width="400" height="88" rx="16" fill="#FFFFFF" stroke="#D2DFEA" stroke-width="1.7"/>
+    <rect x="475" y="131" width="54" height="54" rx="13" fill="#EBF3FF" stroke="#EBF3FF" stroke-width="0"/>
+    <g transform="translate(485 141) scale(1.05)" fill="none" stroke="#245AA6" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="28" height="10" rx="3"/><rect x="2" y="19" width="28" height="10" rx="3"/><path d="M7 8h.5m-.5 16h.5M15 8h9m-9 16h9M16 13v6"/></g>
+    <text x="546" y="151" text-anchor="start" font-size="24" font-weight="700" fill="#142E46">HTTP 服务</text>
+    <text x="546" y="181" text-anchor="start" font-size="19" font-weight="500" fill="#425D76">server/video  ·  /generate</text>
+    <rect x="880" y="114" width="284" height="88" rx="16" fill="#FFFFFF" stroke="#D2DFEA" stroke-width="1.7"/>
+    <rect x="897" y="131" width="54" height="54" rx="13" fill="#F4F0FF" stroke="#F4F0FF" stroke-width="0"/>
+    <g transform="translate(907 141) scale(1.05)" fill="none" stroke="#7050AA" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="11" width="9" height="10" rx="2.5"/><rect x="21.5" y="2" width="9" height="10" rx="2.5"/><rect x="21.5" y="20" width="9" height="10" rx="2.5"/><path d="M11 16h2a3 3 0 0 0 3-3v-3a3 3 0 0 1 3-3h2m-8 9a3 3 0 0 1 3 3v3a3 3 0 0 0 3 3h2"/></g>
+    <text x="968" y="151" text-anchor="start" font-size="24" font-weight="700" fill="#142E46">ComfyUI</text>
+    <text x="968" y="181" text-anchor="start" font-size="19" font-weight="500" fill="#425D76">节点工作流</text>
+    <g transform="translate(236 203) rotate(90)" fill="#516F88"><path d="M0 0H25" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M33 0l-11-6.3v12.6z"/></g>
+    <g transform="translate(658 203) rotate(90)" fill="#516F88"><path d="M0 0H25" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M33 0l-11-6.3v12.6z"/></g>
+    <g transform="translate(1022 203) rotate(90)" fill="#516F88"><path d="M0 0H25" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M33 0l-11-6.3v12.6z"/></g>
+  </g>
+  <g id="diffusers">
+    <rect x="36" y="238" width="822" height="334" rx="19" fill="#EBF3FF" stroke="#B9D0F2" stroke-width="1.7"/>
+    <text x="58" y="279" text-anchor="start" font-size="27" font-weight="700" fill="#163F7F" class="code">x_diffusers</text>
+    <text x="836" y="278" text-anchor="end" font-size="20" font-weight="500" fill="#245AA6">以 MiniMax-H3 视频生成为例</text>
+    <rect x="54" y="299" width="786" height="98" rx="13" fill="#FFFFFF" stroke="#B9D0F2" stroke-width="1.35"/>
+    <text x="77" y="342" text-anchor="start" font-size="23" font-weight="700" fill="#163F7F" class="code">adaptor</text>
+    <text x="77" y="372" text-anchor="start" font-size="19.5" font-weight="500" fill="#245AA6">应用编排</text>
+    <path d="M231 316L231 380" fill="none" stroke="#B9D0F2" stroke-width="1.6"/>
+    <g transform="translate(266 332) scale(1)" fill="none" stroke="#245AA6" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4.5" width="22" height="25" rx="4"/><rect x="11" y="2" width="10" height="6" rx="2.5" fill="white"/><path d="m10.5 18 4 4 7.5-8"/></g>
+    <text x="310" y="356" text-anchor="start" font-size="22" font-weight="650" fill="#142E46">参数校验</text>
+    <g transform="translate(411 348) rotate(0)" fill="#245AA6"><path d="M0 0H32" fill="none" stroke="#245AA6" stroke-width="2.8"/><path d="M40 0l-11-6.3v12.6z"/></g>
+    <g transform="translate(468 332) scale(1)" fill="none" stroke="#245AA6" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 1.8 29 9v14l-13 7.2L3 23V9zM3 9l13 7.2L29 9M16 16.2v14M9.5 5.4l13 7.2V18"/></g>
+    <text x="512" y="356" text-anchor="start" font-size="22" font-weight="650" fill="#142E46">组件装配</text>
+    <g transform="translate(613 348) rotate(0)" fill="#245AA6"><path d="M0 0H32" fill="none" stroke="#245AA6" stroke-width="2.8"/><path d="M40 0l-11-6.3v12.6z"/></g>
+    <g transform="translate(670 332) scale(1)" fill="none" stroke="#245AA6" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="26" height="19" rx="3"/><rect x="8" y="8" width="6" height="9" rx="1"/><rect x="18" y="8" width="6" height="9" rx="1"/><path d="M16 22v6m-7 0h14"/></g>
+    <text x="714" y="356" text-anchor="start" font-size="22" font-weight="650" fill="#142E46">设备放置</text>
+    <g transform="translate(448 398) rotate(90)" fill="#516F88"><path d="M0 0H26" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M34 0l-11-6.3v12.6z"/></g>
+    <rect x="54" y="434" width="786" height="119" rx="13" fill="#FFFFFF" stroke="#B9D0F2" stroke-width="1.35"/>
+    <text x="77" y="486" text-anchor="start" font-size="23" font-weight="700" fill="#163F7F" class="code">framework</text>
+    <text x="77" y="516" text-anchor="start" font-size="19.5" font-weight="500" fill="#245AA6">模型执行</text>
+    <path d="M231 453L231 534" fill="none" stroke="#B9D0F2" stroke-width="1.6"/>
+    <text x="333" y="484" text-anchor="middle" font-size="23" font-weight="700" fill="#163F7F">条件编码</text>
+    <text x="333" y="519" text-anchor="middle" font-size="19.5" font-weight="500" fill="#425D76">文本与参考素材</text>
+    <g transform="translate(412 476) rotate(0)" fill="#245AA6"><path d="M0 0H33" fill="none" stroke="#245AA6" stroke-width="2.8"/><path d="M41 0l-11-6.3v12.6z"/></g>
+    <text x="535" y="484" text-anchor="middle" font-size="23" font-weight="700" fill="#163F7F">DiT 去噪</text>
+    <text x="535" y="519" text-anchor="middle" font-size="19.5" font-weight="500" fill="#425D76">迭代更新潜变量</text>
+    <g transform="translate(614 476) rotate(0)" fill="#245AA6"><path d="M0 0H33" fill="none" stroke="#245AA6" stroke-width="2.8"/><path d="M41 0l-11-6.3v12.6z"/></g>
+    <text x="737" y="484" text-anchor="middle" font-size="23" font-weight="700" fill="#163F7F">VAE 解码</text>
+    <text x="737" y="519" text-anchor="middle" font-size="19.5" font-weight="500" fill="#425D76">还原视频与音频</text>
+  </g>
+  <g id="comfyui">
+    <rect x="880" y="238" width="284" height="334" rx="19" fill="#F4F0FF" stroke="#D2C4ED" stroke-width="1.7"/>
+    <text x="1022" y="279" text-anchor="middle" font-size="27" font-weight="700" fill="#553888" class="code">x_comfyui</text>
+    <rect x="898" y="299" width="248" height="98" rx="13" fill="#FFFFFF" stroke="#D2C4ED" stroke-width="1.35"/>
+    <text x="1022" y="342" text-anchor="middle" font-size="23" font-weight="700" fill="#553888" class="code">adaptor</text>
+    <text x="1022" y="372" text-anchor="middle" font-size="20" font-weight="500" fill="#425D76">节点配置与加载钩子</text>
+    <g transform="translate(1022 398) rotate(90)" fill="#516F88"><path d="M0 0H26" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M34 0l-11-6.3v12.6z"/></g>
+    <rect x="898" y="434" width="248" height="119" rx="13" fill="#FFFFFF" stroke="#D2C4ED" stroke-width="1.35"/>
+    <text x="1022" y="484" text-anchor="middle" font-size="23" font-weight="700" fill="#553888" class="code">framework</text>
+    <text x="1022" y="519" text-anchor="middle" font-size="20" font-weight="500" fill="#425D76">模型适配与执行</text>
+  </g>
+  <g id="shared-compute">
+    <g transform="translate(448 573) rotate(90)" fill="#516F88"><path d="M0 0H28" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M36 0l-11-6.3v12.6z"/></g>
+    <g transform="translate(1022 573) rotate(90)" fill="#516F88"><path d="M0 0H28" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M36 0l-11-6.3v12.6z"/></g>
+    <rect x="36" y="611" width="1128" height="122" rx="18" fill="#E2F7EF" stroke="#9EDCCD" stroke-width="1.7"/>
+    <g transform="translate(60 649) scale(1.35)" fill="none" stroke="#087564" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="22" height="22" rx="4"/><rect x="11" y="11" width="10" height="10" rx="2"/><path d="M10 1v4m6-4v4m6-4v4M10 27v4m6-4v4m6-4v4M1 10h4m-4 6h4m-4 6h4m22-12h4m-4 6h4m-4 6h4"/></g>
+    <text x="117" y="665" text-anchor="start" font-size="26" font-weight="700" fill="#07574F" class="code">x_base</text>
+    <text x="117" y="697" text-anchor="start" font-size="19.5" font-weight="500" fill="#087564">共享计算层</text>
+    <path d="M258 636L258 708" fill="none" stroke="#9EDCCD" stroke-width="1.6"/>
+    <path d="M483 636L483 708" fill="none" stroke="#9EDCCD" stroke-width="1.6"/>
+    <path d="M708 636L708 708" fill="none" stroke="#9EDCCD" stroke-width="1.6"/>
+    <path d="M933 636L933 708" fill="none" stroke="#9EDCCD" stroke-width="1.6"/>
+    <text x="371" y="663" text-anchor="middle" font-size="23" font-weight="700" fill="#07574F">并行与通信</text>
+    <text x="371" y="697" text-anchor="middle" font-size="19.5" font-weight="500" fill="#425D76">SP · TP · PHAA</text>
+    <text x="596" y="663" text-anchor="middle" font-size="23" font-weight="700" fill="#07574F">高性能算子</text>
+    <text x="596" y="697" text-anchor="middle" font-size="19.5" font-weight="500" fill="#425D76">注意力与量化融合</text>
+    <text x="821" y="663" text-anchor="middle" font-size="23" font-weight="700" fill="#07574F">显存管理</text>
+    <text x="821" y="697" text-anchor="middle" font-size="19.5" font-weight="500" fill="#425D76">缓存与权重卸载</text>
+    <text x="1048" y="663" text-anchor="middle" font-size="23" font-weight="700" fill="#07574F">设备接口</text>
+    <text x="1048" y="697" text-anchor="middle" font-size="19.5" font-weight="500" fill="#425D76">设备与计算流</text>
+  </g>
+  <g id="hardware">
+    <g transform="translate(312 734) rotate(90)" fill="#516F88"><path d="M0 0H29" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M37 0l-11-6.3v12.6z"/></g>
+    <g transform="translate(888 734) rotate(90)" fill="#516F88"><path d="M0 0H29" fill="none" stroke="#516F88" stroke-width="2.8"/><path d="M37 0l-11-6.3v12.6z"/></g>
+    <rect x="36" y="774" width="552" height="78" rx="14" fill="#FFFFFF" stroke="#D2DFEA" stroke-width="1.7"/>
+    <g transform="translate(70 793) scale(1.21)" fill="none" stroke="#516F88" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3v26m0-23h28v18H2m8 0v4h12v-4"/><circle cx="11.5" cy="15" r="4.7"/><path d="M21 11h4m-4 4h4m-4 4h4"/></g>
+    <text x="130" y="822" text-anchor="start" font-size="24" font-weight="700" fill="#142E46">NVIDIA GPU</text>
+    <text x="557" y="821" text-anchor="end" font-size="21" font-weight="550" fill="#425D76">CUDA  ·  NCCL</text>
+    <rect x="612" y="774" width="552" height="78" rx="14" fill="#FFFFFF" stroke="#D2DFEA" stroke-width="1.7"/>
+    <g transform="translate(646 793) scale(1.21)" fill="none" stroke="#516F88" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="22" height="22" rx="4"/><rect x="11" y="11" width="10" height="10" rx="2"/><path d="M10 1v4m6-4v4m6-4v4M10 27v4m6-4v4m6-4v4M1 10h4m-4 6h4m-4 6h4m22-12h4m-4 6h4m-4 6h4"/></g>
+    <text x="706" y="822" text-anchor="start" font-size="24" font-weight="700" fill="#142E46">昇腾 NPU</text>
+    <text x="1133" y="821" text-anchor="end" font-size="21" font-weight="550" fill="#425D76">CANN  ·  HCCL</text>
+  </g>
+</svg>

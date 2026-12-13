@@ -8,6 +8,7 @@ from torch import nn
 from .dit import REQUEST, load_kernels
 from .kernels import quanta2a_ops as ops
 from .kernels.tiles import Geometry, decode_paired_tiles
+from .resident import timed
 
 
 def _stitch(blend, rows, y_overlap, x_overlap):
@@ -31,8 +32,7 @@ def _stitch(blend, rows, y_overlap, x_overlap):
 def _decode(vae, native, fast):
     model = vae.model
 
-    @wraps(native)
-    def decode(z, *, on_chunk):
+    def decode_impl(z, *, on_chunk):
         state = REQUEST.get()
         if (state is None or z.device.type != "npu" or z.shape[0] != 1 or not callable(on_chunk)
                 or not vae.is_distributed_enabled() or vae.parallel_size != 8
@@ -74,6 +74,16 @@ def _decode(vae, native, fast):
             if error is not None:
                 raise error
             raise RuntimeError("H3 video chunk callback failed on the VAE output rank")
+
+    @wraps(native)
+    def decode(z, *, on_chunk):
+        state = REQUEST.get()
+        if state is not None and state.profiling:
+            session = getattr(on_chunk, "__self__", None)
+            if callable(getattr(session, "transfer_stats", None)):
+                state.mp4_session = session
+        with timed(state, "video_chunks"):
+            return decode_impl(z, on_chunk=on_chunk)
 
     return decode
 

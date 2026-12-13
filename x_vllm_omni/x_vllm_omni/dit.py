@@ -17,6 +17,7 @@ from vllm_omni.diffusion.models.minimax_h3.minimax_h3_transformer import MiniMax
 from .kernels import quanta2a_ops as ops
 from .kernels.sp8 import SP8Attention
 from .plugin import Config, LIBRARIES
+from .resident import INT8_METHODS, native_weights, timed
 
 # These are xGen's SP8/20-step dense defaults. Do not mutate the host's H3_* variables.
 V6 = {
@@ -34,6 +35,9 @@ REQUEST = ContextVar("xgen_h3_request", default=None)
 class RequestState:
     def __init__(self):
         self.hits = Counter()
+        self.profiling = False
+        self.seconds = Counter()
+        self.steps = {}
         self.rope = {}
         self.previous = None
 
@@ -113,12 +117,11 @@ def unsupported_reason(block, x, kwargs):
         (attn.qkv_proj, (5376, 21504)), (attn.out_proj, (7168, 5376)),
         (block.mlp.fc1, (5376, 28672)), (block.mlp.fc2, (14336, 5376)),
     ):
-        if type(getattr(module, "quant_method", None)).__name__ not in {
-            "NPUInt8OnlineLinearMethod", "NPUInt8LinearMethod",
-        }:
+        if type(getattr(module, "quant_method", None)).__name__ not in INT8_METHODS:
             return "linear_method"
+        packed = getattr(block, "_nz", None) is not None and module in (attn.qkv_proj, block.mlp.fc1)
         if (module.weight.shape != shape or module.weight.dtype != torch.int8
-                or module.weight.device != x.device or module.weight_scale.numel() != shape[1]
+                or (not packed and module.weight.device != x.device) or module.weight_scale.numel() != shape[1]
                 or module.bias is not None or hasattr(module, "base_layer")):
             return "linear_layout"
     return None
@@ -134,10 +137,14 @@ class XGenBlock(MiniMaxH3DiTBlock):
         self.train(block.training)
         self.sp8 = attention
 
+    def _native(self, x, kwargs):
+        with native_weights(self, x.device):
+            return super().forward(x, **kwargs)
+
     def forward(self, x, **kwargs):
         state = REQUEST.get()
         if state is None:
-            return super().forward(x, **kwargs)
+            return self._native(x, kwargs)
         reason = unsupported_reason(self, x, kwargs)
         if reason:
             if self.layer_index == 0 and not state.hits[f"native_{reason}"]:
@@ -148,18 +155,18 @@ class XGenBlock(MiniMaxH3DiTBlock):
                     type(projection_layer.quant_method).__name__,
                 )
             state.hits[f"native_{reason}"] += 1
-            return super().forward(x, **kwargs)
+            return self._native(x, kwargs)
         load_kernels()
         step = get_forward_context().denoise_step_idx
         if step is None:
             state.hits["native_no_step"] += 1
-            return super().forward(x, **kwargs)
+            return self._native(x, kwargs)
 
         indices = kwargs["combined_indices"].contiguous().view(-1).long()
         shift, scale, gate, shift_ff, scale_ff, gate_ff = self.adaln_proj(kwargs["t_emb"])
         if shift.dtype != torch.bfloat16:
             state.hits["native_table_dtype"] += 1
-            return super().forward(x, **kwargs)
+            return self._native(x, kwargs)
         norm = self.norm1
         pending = kwargs.get("pending_gate")
         residual = x.unsqueeze(0)
@@ -175,7 +182,12 @@ class XGenBlock(MiniMaxH3DiTBlock):
             )
 
         cos, sin = rotary_pair(kwargs["rope_table"], state)
-        q, k, v = split_qkv(self.attn.qkv_proj)
+        if getattr(self, "_nz", None) is not None:
+            (q, k, v), fc1 = self._nz
+            state.hits["nz_blocks"] += 1
+        else:
+            q, k, v = split_qkv(self.attn.qkv_proj)
+            fc1 = projection(self.mlp.fc1)
         attention = SimpleNamespace(
             to_q=q, to_k=k, to_v=v, to_out=(projection(self.attn.out_proj), nn.Identity()),
             norm_q=SimpleNamespace(weight=self.attn.q_norm.weight, eps=self.attn.q_norm.variance_epsilon),
@@ -191,7 +203,7 @@ class XGenBlock(MiniMaxH3DiTBlock):
             residual, output, gate, self.norm2.weight, scale_ff, shift_ff, indices,
             eps=self.norm2.variance_epsilon, flags=0,
         )
-        gate_up = matmul(quant, token_scale, projection(self.mlp.fc1), residual.shape)
+        gate_up = matmul(quant, token_scale, fc1, residual.shape)
         if hasattr(torch.ops.h3_quanta2a_ops, "swiglu_gate_first"):
             quant, token_scale = ops.swiglu_gate_first(gate_up)
             state.hits["gate_first"] += 1
@@ -224,6 +236,15 @@ class XGenDiT(MiniMaxH3DiTModel):
 
     def forward(self, **kwargs):
         state = REQUEST.get()
-        if state is not None:
-            state.hits["dit"] += 1
+        if state is None:
+            return super().forward(**kwargs)
+        state.hits["dit"] += 1
+        if state.steps and kwargs.get("control_rows") is None and kwargs.get("adaln_step") is None:
+            key = getattr(kwargs.get("unique_timesteps"), "_h3_host_key", None)
+            if key in state.steps:
+                kwargs["adaln_step"] = state.steps[key]
+                state.hits["adaln_step_reuse"] += 1
+        if state.profiling and state.hits["dit"] == 1:
+            with timed(state, "first_dit_forward"):
+                return super().forward(**kwargs)
         return super().forward(**kwargs)

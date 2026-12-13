@@ -76,7 +76,14 @@ python tools/adaln_cache/prepare_h3_base_cache.py \
   --output "$H3_ADALN" --stripped-output "$H3_DIT"
 ```
 
-20 次 DiT 更新对应 21 个采样点。使用同一 checkpoint 生成的剥离版 Transformer 与 BF16 表。保留未剥离权重给其他配置，不能把 51 点表直接改名使用。
+20 次 DiT 更新对应 21 个采样点。请使用同一 checkpoint 生成的剥离版 Transformer 与调度表。51 点表对应 50 步，不能改名混用。
+
+#### 独立版的噪声与末层 AdaLN
+
+- NPU Base Ref2VA 默认 `--h3_noise_mode omni`。每个视觉参考、目标视频和目标音频都从请求 seed 开始，使用 CPU FP32 生成噪声。视觉参考按 Omni 的规则截取扩展时间维的前缀。常规和重叠编码使用同一规则。选择 `legacy` 可恢复共用生成器的顺序抽样。
+- 开启 `--adaln_cache_file` 时，默认 `--h3_final_adaln int8`。时间嵌入保留 FP32，`norm_out.linear` 使用 NPU W8A8 矩阵乘生成 BF16 的 shift 和 scale。50 个 DiT 块的表和 VAE 路径保持原样。选择 `bf16` 可使用原末层表。
+- 上面的制表命令同时写入原末层及 `final_w8a8_timesteps`、`final_w8a8_rows`。旧表仍可用，首次选中 INT8 时只从同源 `$H3_MODEL/transformer_ref` 的分片索引读取时间嵌入和输出投影共 6 个张量，按当前调度和条件预计算，保存在进程内，原文件不变。缺少所需权重会报错。已部署剥离版的环境可在制表机生成新表再分发。
+- 日志检查 `H3 Ref2VA noise mode=omni` 和 `H3 final AdaLN mode=int8`。复现下方历史配置时指定新的 `H3_RUN`，执行 `H3_NOISE_MODE=legacy H3_FINAL_ADALN=bf16 bash tools/h3_sp8/xgen.sh peak image5 3`。两个开关独立于主干的 `--matmul_quant`，不修改 Omni 服务。
 
 先按[VC-Attention 安装文档](H3-NPU-DEFAULT.md#vc)安装带原生 ExpCast、gain 和 bridge 的版本。在当前 CANN 环境编译以下库。已安装 VC 但脚本未找到基础 OPP 时，传入 `--stock-opp` 指向 `packages/vendors/vc_laser_quant_pv_runtime_cores`。
 
@@ -211,7 +218,7 @@ python tools/h3_sp8/verify.py "$H3_RUN" --server-log outputs/omni-server.log
 
 - **冷启动**　四路对照里 Omni 服务就绪 232.14 s，首次五图预热 177.03 s，首次 AdaLN 预计算 7.99 s。启动和预热均不进入热态表。独立版以 `InferenceManager.infer` 返回的生成与保存时间为准，另记 `wall_seconds`。显存为框架最大分配量，不等于 npu-smi 峰值。
 - **固定同一份 10 秒 latent**　独立测试预热 1 次后测 3 次，按轮取最慢卡的中位数。视频到 MP4 为 4.106 / 3.911 s，RGB PSNR 41.72 dB、亮度 SSIM 0.9867。整段音频解码 1.852 / 1.841 s，原始 PCM 完全相同。独立版单独开启 405 个音频 latent 的时间切分后降至 0.559 s，PCM 逐样本一致。**插件仍整段解码**，约 1.28 s 的机会尚未计入其成绩。
-- **精度**　按表格顺序，本轮插件相对原生 Omni 的全片 RGB PSNR 为 22.64 / 27.47 / 29.72 dB，亮度 SSIM 为 0.8826 / 0.9244 / 0.9421。相同 seed 在两个框架的初始噪声抽样顺序不同。混合参考第一处切镜本轮和原生均在 1.875 s，比上轮插件晚 2 帧，需看第 45 帧附近并试听。视频可解码和算子命中均不能替代人工质量验收。
+- **精度**　按表格顺序，本轮插件相对原生 Omni 的全片 RGB PSNR 为 22.64 / 27.47 / 29.72 dB，亮度 SSIM 为 0.8826 / 0.9244 / 0.9421。此轮独立版沿用历史噪声抽样顺序和 BF16 末层表。混合参考第一处切镜本轮和原生均在 1.875 s，比上轮插件晚 2 帧，需看第 45 帧附近并试听。视频可解码和算子命中均不能替代人工质量验收。
 
 <a id="verify"></a>
 ## 验收与排查

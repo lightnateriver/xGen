@@ -814,6 +814,18 @@ def add_h3_cuda_arguments(parser, *, service=False):
 
 def add_h3_aliases(parser):
     """Aliases use one argparse destination and preserve explicit --no-* values."""
+    if "--h3_noise_mode" not in parser._option_string_actions:
+        parser.add_argument(
+            "--h3_noise_mode", choices=("omni", "legacy"), default="omni",
+            help="NPU Base Ref2VA: restart the CPU generator for each Omni noise stream "
+                 "or use the previous single sequential generator.",
+        )
+    if "--h3_final_adaln" not in parser._option_string_actions:
+        parser.add_argument(
+            "--h3_final_adaln", choices=("int8", "bf16"), default="int8",
+            help="NPU Base Ref2VA schedule cache: Omni W8A8 output projection (default) "
+                 "or the original BF16 final rows. Does not change DiT block tables.",
+        )
     if "--h3_keep_steps" not in parser._option_string_actions:
         parser.add_argument(
             "--h3_keep_steps", "--keep_steps", type=int, default=H3_KEEP_STEPS_DISABLED,

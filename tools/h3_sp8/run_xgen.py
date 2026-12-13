@@ -52,6 +52,10 @@ def main():
             "--h3_vae_backend", "tiles", "--vae_matmul_quant", "none", "--h3_keep_steps", "100",
             "--reference_paths", *map(str, sources(folder, key)), "--h3_reference_image_resize_mode", "max",
         ]
+        if os.environ.get("H3_FINAL_ADALN"):
+            sys.argv.extend(["--h3_final_adaln", os.environ["H3_FINAL_ADALN"]])
+        if os.environ.get("H3_NOISE_MODE"):
+            sys.argv.extend(["--h3_noise_mode", os.environ["H3_NOISE_MODE"]])
         if recipe == "peak":
             sys.argv.append("--h3_condition_overlap")
         args = parse_args()
@@ -73,7 +77,9 @@ def main():
         dist.all_reduce(peak, op=dist.ReduceOp.MAX)
         if dist.get_rank() == 0:
             record(out, name, case=key, warmup=warm, recipe=recipe, frames=FRAMES[key],
-                   seconds=cost, wall_seconds=wall, peak_allocated_gib=peak.item())
+                   final_adaln=args.h3_final_adaln, noise_mode=args.h3_noise_mode,
+                   seconds=cost, wall_seconds=wall,
+                   peak_allocated_gib=peak.item())
 
 
 if __name__ == "__main__":

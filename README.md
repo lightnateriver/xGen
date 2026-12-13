@@ -55,6 +55,8 @@ Base Ref2VA，SP8，1344 × 768，24 fps，124 / 243 帧，Euler 20 步，seed 4
 <a id="h3-standalone"></a>
 ## 启动独立 xGen
 
+NPU 上的 MiniMax-H3 Base Ref2VA 默认按 Omni 的方式分别生成参考、视频和音频噪声。启用调度缓存时，末层 AdaLN 默认使用 Omni 的 INT8 投影，50 个 DiT 块仍读原表。旧表首次使用时需从同源 `$H3_MODEL/transformer_ref` 补算末层。复现历史配置可在下方脚本前设置 `H3_NOISE_MODE=legacy H3_FINAL_ADALN=bf16`，通用 CLI 使用 `--h3_noise_mode legacy --h3_final_adaln bf16`。
+
 从仓库根目录执行。先按[交接文档](docs/H3-NPU-V073-HANDOFF.md#standalone)准备 CANN 9.1、PyTorch 2.10、VC-Attention、8 个融合库，以及同源的 Ref2VA 剥离权重和 21 点 AdaLN 表。`inputs/` 放 `prompt.txt` 与 `ref01.png` 至 `ref05.png`。每次运行指定新的输出目录。
 
 ```bash

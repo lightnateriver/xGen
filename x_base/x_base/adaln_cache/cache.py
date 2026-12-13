@@ -97,6 +97,7 @@ class AdalnScheduleCache:
         self._tables = {}            # schedule_key -> built tables
         self._current_key = None
         self._current_table = None   # currently installed table dict
+        self._final_key = "final"
         self._file_cache_loaded = False
         self._const_table = None       # constant timestep table (0.999, 1.0)
         self._const_timesteps = None   # tensor of constant timesteps
@@ -309,6 +310,28 @@ class AdalnScheduleCache:
         self._current_table = self._tables[key]
         self._current_key = key
 
+    def select_final(self, mode, *, source=None):
+        """Select the Ref2VA output modulation without replacing any block tables."""
+        if mode == "bf16":
+            self._final_key = "final"
+            return
+        if mode != "int8" or self._device != "npu" or not self._file_cache_loaded:
+            raise ValueError("INT8 final AdaLN requires an NPU schedule cache")
+        if self._final_key == "final_int8":
+            return
+        if "final_int8" not in next(iter(self._tables.values())):
+            from .h3_final import load_final_rows
+
+            # Decode the exact keys *after* the condition rows have been merged.
+            times = [torch.frombuffer(bytearray(k), dtype=torch.float32) for k in self._tables]
+            rows = load_final_rows(self._source_file, source, times, self._device)
+            for table, row in zip(self._tables.values(), rows, strict=True):
+                if row.shape != (table["final"][0].shape[0], 2 * table["final"][0].shape[1]):
+                    raise ValueError("INT8 final AdaLN shape does not match the base table")
+            for table, row in zip(self._tables.values(), rows, strict=True):
+                table["final_int8"] = row.chunk(2, dim=-1)
+        self._final_key = "final_int8"
+
     # -- lookup ------------------------------------------------------------
 
     @property
@@ -322,7 +345,7 @@ class AdalnScheduleCache:
 
     def lookup_final(self):
         """Return (shift, scale), each [M, H], for final layer index_select."""
-        return self._current_table["final"]
+        return self._current_table[self._final_key]
 
 
 def install_adaln_cache(pipe, cache_file: str | None = None,

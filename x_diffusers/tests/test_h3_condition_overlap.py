@@ -25,6 +25,23 @@ def args(**changes):
     return SimpleNamespace(**values)
 
 
+def test_omni_noise_restarts_each_stream_and_preserves_long_references():
+    from x_diffusers.framework.pipeline.h3_noise import draw_omni, draw_omni_conditions
+
+    def expected(shape):
+        return torch.randn(shape, generator=torch.Generator(device="cpu").manual_seed(42),
+                           device="cpu", dtype=torch.float32)
+
+    image = (1, 24, 1, 4, 6)
+    video = (1, 24, 9, 4, 6)
+    refs = draw_omni_conditions([image, video, image], target_frames=4, seed=42)
+    assert torch.equal(refs[0], expected((1, 24, 7, 4, 6))[:, :, :1])
+    assert torch.equal(refs[1], expected(video))
+    assert torch.equal(refs[0], refs[2])
+    for shape in ((1, 24, 4, 4, 6), (18, 32)):
+        assert torch.equal(draw_omni(shape, 42), expected(shape))
+
+
 def test_default_off_and_explicit_rollback():
     parser = argparse.ArgumentParser()
     add_h3_aliases(parser)

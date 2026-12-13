@@ -212,7 +212,11 @@ class H3ReferenceSetupStep(MiniMaxH3Ref2VASetupStep):
                 type_hint=str,
                 default=None,
                 description="Ref2VA reference image sizing: diffusers, max, or match.",
-            )
+            ),
+            InputParam(
+                name="h3_noise_mode", type_hint=str, default="omni" if device_type() == "npu" else "legacy",
+                description="Noise streams for this Ref2VA request.",
+            ),
         ]
 
     @torch.no_grad()
@@ -401,26 +405,34 @@ def _make_fast_set_timesteps_step():
 
 def install_reference_setup(pipe):
     # A named Diffusers workflow exposes its flattened setup step directly.
-    from diffusers.modular_pipelines.minimax_h3.before_denoise import MiniMaxH3SetTimestepsStep
+    from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+        MiniMaxH3PrepareConditionLatentsStep,
+        MiniMaxH3PrepareLatentsStep,
+        MiniMaxH3SetTimestepsStep,
+    )
+    from .h3_noise import Ref2VAConditionNoise, Ref2VAInitialNoise
 
     blocks = pipe.blocks
-    found_setup = False
+    # Keep noise handling local to this workflow, including the overlap path.
+    replacements = {
+        MiniMaxH3Ref2VASetupStep: H3ReferenceSetupStep,
+        MiniMaxH3PrepareConditionLatentsStep: Ref2VAConditionNoise,
+        MiniMaxH3PrepareLatentsStep: Ref2VAInitialNoise,
+    }
+    installed = set()
     for name, block in list(blocks.sub_blocks.items()):
-        if isinstance(block, MiniMaxH3Ref2VASetupStep):
-            blocks.sub_blocks[name] = H3ReferenceSetupStep()
-            found_setup = True
+        if type(block) in replacements:
+            blocks.sub_blocks[name] = replacements[type(block)]()
+            installed.add(type(block))
         elif isinstance(block, MiniMaxH3SetTimestepsStep):
             blocks.sub_blocks[name] = _make_fast_set_timesteps_step()
-    if found_setup:
-        if device_type() == "npu":
-            from .h3_keep_steps import install_keep_steps
+    if installed != replacements.keys():
+        raise RuntimeError("The Diffusers Ref2VA workflow changed its setup or noise steps")
+    if device_type() == "npu":
+        from .h3_keep_steps import install_keep_steps
 
-            install_keep_steps(blocks)
-        pipe._blocks = blocks
-        return
-    raise RuntimeError(
-        "The Diffusers Ref2VA workflow does not expose its reference setup step"
-    )
+        install_keep_steps(blocks)
+    pipe._blocks = blocks
 
 
 # ------------------------------------------------------------------------
@@ -632,64 +644,6 @@ class ConditionOverlap:
             MiniMaxH3Ref2VATextEncoderStep as Text,
             MiniMaxH3Ref2VAReferenceEncoderStep as Reference,
         )
-        from diffusers.modular_pipelines.minimax_h3.before_denoise import (
-            MiniMaxH3PrepareConditionLatentsStep as _CondLatStep,
-            MiniMaxH3PrepareLatentsStep as _LatStep,
-            patchify_video_latents as _patchify_vid,
-        )
-        if not getattr(_CondLatStep, "_h3_predraw_patched", False):
-            _orig_cond_call = _CondLatStep.__call__
-            def _fast_cond_call(step_self, comps, st):
-                pd = getattr(comps, "_h3_predrawn_noise", None)
-                if pd is None or pd.get("cond") is None:
-                    return _orig_cond_call(step_self, comps, st)
-                bs = step_self.get_block_state(st)
-                if len(bs.condition_latents) != len(pd["cond"]) or any(
-                    tuple(c.shape) != tuple(n.shape) for c, n in zip(bs.condition_latents, pd["cond"])
-                ):
-                    comps._h3_predrawn_noise = None
-                    return _orig_cond_call(step_self, comps, st)
-                import torch
-                dev = comps._execution_device
-                ps = comps.patch_size
-                c_noises = pd.pop("cond")
-                packed = []
-                for condition, noise_cpu in zip(bs.condition_latents, c_noises):
-                    noised = comps.scheduler.scale_noise(condition.to(dev), comps.keyframe_noise_aug, noise_cpu.to(dev, non_blocking=True))
-                    packed.append(_patchify_vid(noised, ps))
-                bs.condition_rows = torch.cat(packed)
-                if bs.condition_rows.shape[0] != bs.num_condition_video_rows:
-                    raise ValueError(f"Condition rows mismatch: {bs.condition_rows.shape[0]} vs {bs.num_condition_video_rows}")
-                step_self.set_block_state(st, bs)
-                return comps, st
-            _CondLatStep.__call__ = _fast_cond_call
-            _CondLatStep._h3_predraw_patched = True
-
-            _orig_lat_call = _LatStep.__call__
-            def _fast_lat_call(step_self, comps, st):
-                pd = getattr(comps, "_h3_predrawn_noise", None)
-                if pd is None or pd.get("vid") is None or pd.get("aud") is None:
-                    return _orig_lat_call(step_self, comps, st)
-                comps._h3_predrawn_noise = None
-                bs = step_self.get_block_state(st)
-                if bs.latents is not None or bs.audio_latents is not None:
-                    return _orig_lat_call(step_self, comps, st)
-                import torch
-                dev = comps._execution_device
-                ps = comps.patch_size
-                v_n = pd["vid"]
-                a_n = pd["aud"]
-                exp_v = (1, comps.vae_latent_channels, bs.num_latent_frames, bs.latent_height, bs.latent_width)
-                exp_a = (bs.num_audio_latents * comps.audio_channels, comps.audio_latent_channels)
-                if tuple(v_n.shape) != exp_v or tuple(a_n.shape) != exp_a:
-                    return _orig_lat_call(step_self, comps, st)
-                bs.latents = _patchify_vid(v_n.to(dev, torch.float32, non_blocking=True), ps)
-                bs.audio_latents = a_n.to(dev, torch.float32, non_blocking=True)
-                step_self.set_block_state(st, bs)
-                return comps, st
-            _LatStep.__call__ = _fast_lat_call
-            _LatStep._h3_predraw_patched = True
-
         owner = self
 
         class OverlapText(Text):
@@ -783,6 +737,7 @@ class ConditionOverlap:
     def _submit_predraw_noise(self, components, state, refs):
         import torch
         from diffusers.utils.torch_utils import randn_tensor
+        from .h3_noise import draw_omni, draw_omni_conditions
         from diffusers.modular_pipelines.minimax_h3.before_denoise import (
             audio_latent_num_frames,
             video_latent_num_frames,
@@ -807,7 +762,16 @@ class ConditionOverlap:
         ]
         vid_shape = (1, v_ch, num_lat_frames, lat_h, lat_w)
         aud_shape = (num_aud_lat * a_channels, a_ch)
+        omni = state.get("h3_noise_mode") == "omni"
+
         def _draw():
+            if omni:
+                seed = gen.initial_seed()
+                return {
+                    "cond": draw_omni_conditions(cond_shapes, num_lat_frames, seed),
+                    "vid": draw_omni(vid_shape, seed),
+                    "aud": draw_omni(aud_shape, seed),
+                }
             c_noises = [
                 randn_tensor(sh, generator=gen, device="cpu", dtype=torch.float32)
                 for sh in cond_shapes
@@ -834,7 +798,6 @@ class ConditionOverlap:
             values=dict(state.values), kwargs_mapping=deepcopy(state.kwargs_mapping)
         )
         self._noise_future = None
-        components._h3_predrawn_noise = None
         _pd_ratio = getattr(components, "vae_spatial_compression_ratio", 0) or 0
         _pd_h = state.get("height")
         _pd_w = state.get("width")
@@ -883,7 +846,6 @@ class ConditionOverlap:
                     nf.cancel()
                 except Exception:
                     pass
-            components._h3_predrawn_noise = None
             raise
         finally:
             self.metrics["text_wall_s"] = time.perf_counter() - started
@@ -901,7 +863,7 @@ class ConditionOverlap:
         nf = getattr(self, "_noise_future", None)
         if nf is not None:
             self._noise_future = None
-            components._h3_predrawn_noise = nf.result(timeout=self.timeout)
+            state.set("_h3_predrawn_noise", nf.result(timeout=self.timeout))
         self.metrics["joined"] += 1
         self.metrics["join_wait_s"] = time.perf_counter() - started
         return components, state

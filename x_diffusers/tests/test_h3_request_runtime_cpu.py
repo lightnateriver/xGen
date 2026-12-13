@@ -21,6 +21,34 @@ from x_diffusers.adaptor.h3_runtime import (
 
 
 class RequestRuntimeTests(unittest.TestCase):
+    def test_final_adaln_default_and_override_are_scoped_to_ref2va_npu_cache(self):
+        from argparse import ArgumentParser
+        from x_diffusers.adaptor.config import add_h3_aliases
+        from x_diffusers.adaptor.h3_runtime import select_h3_adaln
+
+        parser = add_h3_aliases(ArgumentParser())
+        args = parser.parse_args([])
+        self.assertEqual(args.h3_noise_mode, "omni")
+        self.assertEqual(parser.parse_args(["--h3_noise_mode", "legacy"]).h3_noise_mode, "legacy")
+        self.assertEqual(args.h3_final_adaln, "int8")
+        args.model, args.task_type = "MiniMax-H3", "ref2va"
+        args.pretrained_model_name_or_path = "/model"
+        args.adaln_cache_file = str(Path("table").resolve())
+        cache = SimpleNamespace(_source_file=args.adaln_cache_file, _conditioning_type="video",
+                                _device="npu", select_final=Mock())
+        pipe = SimpleNamespace(transformer=SimpleNamespace(_adaln_cache=cache))
+        select_h3_adaln(pipe, args, "video")
+        cache.select_final.assert_called_once_with("int8", source=Path("/model/transformer_ref"))
+        args.h3_final_adaln = parser.parse_args(["--h3_final_adaln", "bf16"]).h3_final_adaln
+        select_h3_adaln(pipe, args, "video")
+        self.assertEqual(cache.select_final.call_args.args, ("bf16",))
+        cache.select_final.reset_mock()
+        args.task_type = "t2va"
+        select_h3_adaln(pipe, args, "video")
+        args.task_type, cache._device = "ref2va", "cuda"
+        select_h3_adaln(pipe, args, "video")
+        cache.select_final.assert_not_called()
+
     def test_disabled_turbo_sla_needs_no_scheduler_or_accelerator_imports(self):
         original_import = builtins.__import__
 

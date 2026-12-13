@@ -3469,7 +3469,8 @@ def _apply_mmh3_config(service: VideoGenerationService, args, rank: int) -> None
     """Apply MiniMax-H3 specific command line arguments."""
     from x_diffusers.adaptor.config import H3_CUDA_STARTUP_OPTIONS
 
-    for name in ('atten', 'h3_vae_backend', 'h3_vae_model_path', 'h3_reference_image_short_edge', 'h3_keep_steps'):
+    for name in ('atten', 'h3_vae_backend', 'h3_vae_model_path', 'h3_reference_image_short_edge',
+                 'h3_keep_steps', 'h3_noise_mode', 'h3_final_adaln'):
         value = getattr(args, name, None)
         if value is not None:
             service.default_config[name] = value
@@ -3694,8 +3695,10 @@ def main():
 
     from x_diffusers.adaptor.config import add_h3_aliases as add_aliases
     add_aliases(parser)
-    # Resolve omitted keep_steps after loading the deployment configuration.
-    args = parser.parse_args(namespace=argparse.Namespace(h3_keep_steps=None))
+    # Omitted Ref2VA switches must not override deployment configuration.
+    args = parser.parse_args(namespace=argparse.Namespace(
+        h3_keep_steps=None, h3_noise_mode=None, h3_final_adaln=None,
+    ))
     if args.maas and (args.maas_queue_capacity < 1 or args.maas_queue_timeout_s < 1):
         parser.error('MaaS queue capacity and timeout must be positive')
     if not args.maas and (args.maas_mock_backends or args.maas_state_dir):

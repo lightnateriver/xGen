@@ -1,0 +1,243 @@
+{
+  "date": "2026-12-14",
+  "hardware": "8 x Ascend 910B3 64 GiB",
+  "sp": 8,
+  "seed": 42,
+  "steps": 20,
+  "fps": 24,
+  "resolution": [
+    1344,
+    768
+  ],
+  "timing_unit": "s",
+  "warmups_per_case": 1,
+  "measurements_per_case": 1,
+  "omni_version": "v0.35.0rc1",
+  "omni_commit": "3c25397fae0dad53c8c6fbadc8b569dfaf830af4",
+  "xgen_commit": "548655e934864814c61280522cbb5860c2ab8954",
+  "routes": [
+    "standalone xGen VcLaser v6 INT8",
+    "vLLM-Omni + xGen performance",
+    "native vLLM-Omni Laser + INT8",
+    "native vLLM-Omni BF16"
+  ],
+  "timing": [
+    "max over ranks, generation through save",
+    "local HTTP through MP4 save",
+    "local HTTP through MP4 save",
+    "local HTTP through MP4 save"
+  ],
+  "cases": {
+    "t-5": {
+      "frames": 124,
+      "seconds": [
+        30.352794647216797,
+        33.883625076618046,
+        58.244404807221144,
+        239.11064058588818
+      ],
+      "mp4_sha256": [
+        "5db5c327710a214a6ff870a3a5a0c314d92da868e6624236e091ddedc94cfcd2",
+        "6484b4595c54dd51c4fc7f3df21cce7f85102ee73083d79d9817ee8506a4e09d",
+        "b30ccbd38b2165a02d3f87705bdd4dd65af2cd8c931b2566f68c30a6195f352e",
+        "9d90848afa98be5b013e0a8b2d254aea9dfd5feb04f855ae0baf185fd338cd6c"
+      ]
+    },
+    "t-10": {
+      "frames": 243,
+      "seconds": [
+        86.64694213867188,
+        92.05769367702305,
+        146.0404202300124,
+        323.3812661739066
+      ],
+      "mp4_sha256": [
+        "12c01626081339e462322a2e90d286cb5b2720dcf733b420a845541562d0337e",
+        "50a676dc09e20e82648eb7a38cc5e20ba86f418d50a116a47945b45cf25f6681",
+        "4c79cdcfb2160550bee11bdb37b98ef4dfe034b571bf9047f319582ffec0ad6a",
+        "307bfee00bc6b44ea02577f7bb89e480111f5f8665c62ca25eefa6349cb1cea1"
+      ]
+    },
+    "t-15": {
+      "frames": 362,
+      "seconds": [
+        163.87899780273438,
+        170.76168283401057,
+        276.59292006259784,
+        472.15707647195086
+      ],
+      "mp4_sha256": [
+        "841a4a022bfc71d6744eaf31a4ea74d66a4631a58a76064a46e1d8544f722d0f",
+        "ba93947616820e8c1969624a1ef443b5aefd6c5c83a1b8c2e8ffd5dc1bd0ef30",
+        "6ec68c3520ceb162cefa1a7bf0935f640ef622bb8c6a83cf9b8ac322d328a6ba",
+        "e0affde5a880de12e7cb5c1f541c66cda33e42506a5f179ef727efa1e37b2566"
+      ]
+    },
+    "i-5": {
+      "frames": 124,
+      "seconds": [
+        32.33173370361328,
+        37.105824933853,
+        65.25559586985037,
+        244.87941629998386
+      ],
+      "mp4_sha256": [
+        "20a48e3316ab6f292197e4597b4dd419ba9e8d65f689ca9ac7127411473ee247",
+        "66c8446bea9a02da63167c2bf5445d461870d38a03366c3f3616ffd7f4da339c",
+        "74a7f491032f48951350d807e7c94a49ef0f4c4bd2081f6d2b318e6548b920f6",
+        "1b3f25d923950624a6e7780803753c2b51e00d5d09f2c83863a6c77b34fe0de9"
+      ]
+    },
+    "i-10": {
+      "frames": 243,
+      "seconds": [
+        89.00736236572266,
+        95.96366383088753,
+        154.74736457923427,
+        330.6503013051115
+      ],
+      "mp4_sha256": [
+        "1d7a7035f2130cfd0cb0ad1009d4ed83d14e87bd3c21b6eec191c971f07ba2c7",
+        "6e9989fd4ccfc55261dd84d41ec2c3f71592556b710b1ca2ff0952b4c6df9108",
+        "9f81ce6da41ff3ec1e60ecb6461c0db2d51d4b9ae4388e0f5e5e371cd47c0f3d",
+        "5ca5d9d87204b18bb4ef1b44e81d2d3a23c5ec0400d5a17606bd48819d6960b6"
+      ]
+    },
+    "i-15": {
+      "frames": 362,
+      "seconds": [
+        171.0790557861328,
+        178.59685069695115,
+        287.6493593789637,
+        489.1991220130585
+      ],
+      "mp4_sha256": [
+        "363dd888f36e239e3ccd7f7e7aba0f76985590d7ca245bbc9a0b6269be6b6ae8",
+        "e5059568617af9ae29d6b6546ca74a6c90aaa72b0a171e6b5596d24f2b20814a",
+        "74fe14101d71d9cba4fbeaa0409aadc87222360d8693bf69ea91cb32d72e7ca3",
+        "56625db125ef1bd735d50e82daee6700c4f8c6e125a63b200671a45c8af30f12"
+      ]
+    },
+    "r1-5": {
+      "frames": 124,
+      "seconds": [
+        32.12609100341797,
+        36.75257131503895,
+        66.70369229419157,
+        213.86724929884076
+      ],
+      "mp4_sha256": [
+        "7c20ade87c6adf29f8b834fce15bd18dd6c9b0bdbe7f8733ea0f0e126dfb8df5",
+        "d699afc2fd724b4fb5e175216d0a8a3e9adceb514c6c414b3890114e85c1cbdb",
+        "d1a010394f76e24cabff5f837e8697b975e41d6d8ae9ad6b1413b3c318e6eb40",
+        "d4d4ac1600e01a1b0b9a8e1f59d6f2767ac29e6d2c501e03a98246dcba381ff4"
+      ]
+    },
+    "r1-10": {
+      "frames": 243,
+      "seconds": [
+        88.64556884765625,
+        94.93114602286369,
+        153.0834782635793,
+        296.9131971318275
+      ],
+      "mp4_sha256": [
+        "943f7e6e8ebbda2f558a54f1a4df0053b4643fce72d57da74760c7d6080c2bbc",
+        "73250d1d5a8b489ac16df887f4056eed6fb19328c03358a3b599d690a80826d9",
+        "9b801fc456166a59e6b2702b936ed9630a842a43eeafe8e958f295fd615f4e41",
+        "23b04012b63efafe8ceb2b8138cfbb81ffd42ed1f5c7c828a2ae701494c4a0bd"
+      ]
+    },
+    "r1-15": {
+      "frames": 362,
+      "seconds": [
+        170.76004028320312,
+        178.33905161032453,
+        286.54948263894767,
+        473.35605143988505
+      ],
+      "mp4_sha256": [
+        "7ab8a4a6536e5399f77473d6bb2b81aaa5bbf0cd4c601bf7c06d8d2da866a733",
+        "ac779beabce9e32477c6a7c41e20755a42c5e543530c994bb6e5851dbc314abe",
+        "6cdfcfe3d413344a3879f1525794d4e8c2345d6720960da591e74cfe79d2b8eb",
+        "da494e8f93f531feffcb14cc58a4a0fc8ecabfe9daa51d9f09283da28b4a25df"
+      ]
+    },
+    "r5-5": {
+      "frames": 124,
+      "seconds": [
+        42.95076370239258,
+        47.89743413589895,
+        80.89413289958611,
+        233.42184517299756
+      ],
+      "mp4_sha256": [
+        "72d794cf390e6541bea3c5606d960a2effbf6ae6123ab4e6df4966cee44de0a2",
+        "94b3977826e0e7590176e844c6bcf4153e6fce58b3b2ed4330a7a4cfb0f2adb4",
+        "626747547c819f07e433221975f0f11676907b17febcbbbed0f45c0fdc731775",
+        "308b21c78a284fc4b808136d5d545bdcca3020392257e429de2431bc32c4574f"
+      ]
+    },
+    "r5-10": {
+      "frames": 243,
+      "seconds": [
+        105.35979461669922,
+        112.97601127205417,
+        181.1353162447922,
+        321.8043746370822
+      ],
+      "mp4_sha256": [
+        "bcfefad78abdcb48e2b9372532e4156714bb7ba62a009412e10c0d3b716fd63d",
+        "b1e3d62eb924d73d2389de0d55cb6da9feb75778dba7e9e168f639e5e4692870",
+        "fe406bad68061be4ac9fb54d240e0130e2feb3c076a08aba730e81f8ee253f87",
+        "e8f710d14b0301bcf325109da938f09f7eb61e2b6dec573b0a864287cac428c1"
+      ]
+    },
+    "r5-15": {
+      "frames": 362,
+      "seconds": [
+        193.9151153564453,
+        202.27602361002937,
+        325.7689097141847,
+        534.4519539219327
+      ],
+      "mp4_sha256": [
+        "5370e65d5f8d1750663028b01fa91960895e9187e7ad32140e91518bdc8f30e2",
+        "1559b965a3b4e6f00df53426ecd93c734f9b46e8e05d821afc82b938f327d0b3",
+        "10ec443ea8eda565093028007ab340396d800a3b4ffa9c11b8cb3438e97ab4d9",
+        "d83f06d8cfd70547b3683102a5399e5e17bbedfffc4e44a368a78b6066aa7526"
+      ]
+    }
+  },
+  "standalone_spot_check": {
+    "xgen_commit": "3e37a182f8353dbd46f7c903908009edeea89998",
+    "h3_noise_mode": "omni",
+    "h3_final_adaln": "int8",
+    "cases": {
+      "t-5": {
+        "seconds": 30.466333389282227,
+        "mp4_sha256": "849c0be9a4b5fb943be9d93c79ffafb424a707dedfc14c5ac72acc3a311ef40e",
+        "xgen_y": 72.66740474643802,
+        "plugin_y": 72.92398538046248,
+        "xgen_sat_pct": 62.73072967785134,
+        "plugin_sat_pct": 62.81293102636019
+      },
+      "i-5": {
+        "seconds": 32.44078826904297,
+        "mp4_sha256": "bd54beb9cf4e11955468e1a10eab9ce641cf299b5eaf7cdfd3b737a998764df8",
+        "xgen_y": 72.43292081448777,
+        "plugin_y": 72.38984383453025,
+        "xgen_sat_pct": 54.27348732059048,
+        "plugin_sat_pct": 54.118953845889266
+      },
+      "r1-5": {
+        "seconds": 32.12696075439453,
+        "mp4_sha256": "7c20ade87c6adf29f8b834fce15bd18dd6c9b0bdbe7f8733ea0f0e126dfb8df5",
+        "xgen_y": 72.11727242538385,
+        "plugin_y": 72.3131054552731,
+        "xgen_sat_pct": 58.04865854551946,
+        "plugin_sat_pct": 58.01275629373122
+      }
+    }
+  }
+}

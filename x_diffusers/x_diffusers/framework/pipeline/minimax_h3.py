@@ -898,7 +898,13 @@ class ConditionOverlap:
             yield self
         except BaseException as exc:
             error = exc
-            self.failed = True
+            # Setup can reject an input before any asynchronous work starts.
+            # Keep retiring the controller on worker, device and timeout errors.
+            self.failed = not (
+                isinstance(exc, ValueError)
+                and not self.metrics["submitted"]
+                and getattr(self, "_noise_future", None) is None
+            )
             raise
         finally:
             self.cancelled.set()
@@ -922,7 +928,7 @@ class ConditionOverlap:
                 for parent, name, original, wrapped in self.replacements:
                     parent.sub_blocks[name] = original
                 self.pipe.audio_vae.encode = self.original_audio_encode
-                self.metrics["failed"] = self.failed
+                self.metrics["failed"] = error is not None or self.failed
                 self.pipe._h3_condition_overlap_metrics = dict(self.metrics)
                 self.lock.release()
                 logger.info("H3 condition overlap: %s", self.metrics)

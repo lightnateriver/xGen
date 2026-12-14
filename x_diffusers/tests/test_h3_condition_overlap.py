@@ -228,6 +228,31 @@ def test_audio_waits_until_text_completion(monkeypatch):
     assert pipe.audio_called
 
 
+def test_input_rejection_before_submission_allows_next_request(monkeypatch):
+    pipe, controller = owner(monkeypatch, backend='npu')
+    blocks = pipe._blocks.sub_blocks['nested'].sub_blocks
+    originals = dict(blocks)
+    with pytest.raises(ValueError, match='duration'):
+        with controller.request():
+            raise ValueError('Aligned Ref2VA duration outside supported range')
+    assert pipe._h3_condition_overlap_metrics['failed']
+    assert not controller.failed and not controller.active
+    assert controller.pool is controller.future is None and blocks == originals
+    with controller.request():
+        state = State(dict(normalized_references=[SimpleNamespace(has_audio=False)]))
+        blocks['text'](pipe, state)
+        blocks['reference'](pipe, state)
+    assert controller.metrics['joined'] == 1 and not controller.metrics['failed']
+
+
+def test_unexpected_error_before_submission_prevents_reuse(monkeypatch):
+    pipe, controller = owner(monkeypatch, backend='npu')
+    with pytest.raises(RuntimeError, match='device failure'):
+        with controller.request():
+            raise RuntimeError('device failure')
+    assert controller.failed
+
+
 @pytest.mark.parametrize('where',['text','reference'])
 def test_error_drains_thread_preserves_primary_and_prevents_reuse(monkeypatch,where):
     pipe,controller=owner(monkeypatch,fail_text=where=='text',fail_reference=where=='reference')

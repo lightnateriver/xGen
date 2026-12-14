@@ -16,6 +16,8 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 
 def load_method(path, class_name, method_name, namespace):
+    if class_name == 'VideoGenerationService':
+        namespace['refiner_worker_scope'] = import_module('x_diffusers.adaptor.h3_runtime').refiner_worker_scope
     tree = ast.parse(path.read_text(encoding='utf-8'))
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name)
     method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == method_name)

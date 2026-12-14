@@ -3695,7 +3695,7 @@ def main():
 
     from x_diffusers.adaptor.config import add_h3_aliases as add_aliases
     add_aliases(parser)
-    # Omitted Ref2VA switches must not override deployment configuration.
+    # Omitted H3 switches must not override deployment configuration.
     args = parser.parse_args(namespace=argparse.Namespace(
         h3_keep_steps=None, h3_noise_mode=None, h3_final_adaln=None,
     ))

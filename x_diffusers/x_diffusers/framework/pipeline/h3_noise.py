@@ -1,5 +1,6 @@
-"""Ref2VA noise for both synchronous and overlapped condition encoding."""
+"""MiniMax-H3 Base video noise for synchronous and overlapped encoding."""
 import torch
+from diffusers.modular_pipelines.modular_pipeline_utils import InputParam
 from diffusers.modular_pipelines.minimax_h3.before_denoise import (
     MiniMaxH3PrepareConditionLatentsStep,
     MiniMaxH3PrepareLatentsStep,
@@ -29,7 +30,7 @@ def draw_omni_conditions(shapes, target_frames, seed):
     return [draws[shape] for shape in shapes]
 
 
-class Ref2VAConditionNoise(MiniMaxH3PrepareConditionLatentsStep):
+class H3ConditionNoise(MiniMaxH3PrepareConditionLatentsStep):
     @torch.no_grad()
     def __call__(self, components, state):
         pending = state.get("_h3_predrawn_noise")
@@ -57,12 +58,24 @@ class Ref2VAConditionNoise(MiniMaxH3PrepareConditionLatentsStep):
             rows.append(patchify_video_latents(mixed, components.patch_size))
         block.condition_rows = torch.cat(rows)
         if block.condition_rows.shape[0] != block.num_condition_video_rows:
-            raise ValueError("Packed visual condition rows do not match the Ref2VA layout")
+            raise ValueError("Packed visual condition rows do not match the H3 layout")
         self.set_block_state(state, block)
         return components, state
 
 
-class Ref2VAInitialNoise(MiniMaxH3PrepareLatentsStep):
+class H3InitialNoise(MiniMaxH3PrepareLatentsStep):
+    @property
+    def inputs(self):
+        from x_base.device import device_type
+
+        # Diffusers populates the request state before any conditioning step runs.
+        return super().inputs + [
+            InputParam(
+                name="h3_noise_mode", type_hint=str, default="omni" if device_type() == "npu" else "legacy",
+                description="Noise streams for this H3 video request.",
+            )
+        ]
+
     @torch.no_grad()
     def __call__(self, components, state):
         pending = state.get("_h3_predrawn_noise")

@@ -64,11 +64,10 @@ def main():
     metadata = dict(num_steps=str(a.eval_steps+1), num_eval_steps=str(a.eval_steps), video_shift=str(video_shift), audio_shift="3.0",
                     model_variant=a.model_variant, num_blocks="50", has_const_entries="true", quantization="none")
     metadata.update(turbo_metadata)
-    if a.model_variant == "Ref2VA":
-        from x_base.adaln_cache.h3_final import prepare_final_rows
+    from x_base.adaln_cache.h3_final import prepare_final_rows
 
-        tensors.update(prepare_final_rows(a.source, schedules))
-        metadata["final_projection"] = "bf16,int8"
+    tensors.update(prepare_final_rows(a.source, schedules))
+    metadata["final_projection"] = "bf16,int8"
     Path(a.output).parent.mkdir(parents=True, exist_ok=True)
     save_file(tensors, a.output, metadata=metadata)
     Path(a.output + ".json").write_text(json.dumps(metadata, indent=2))

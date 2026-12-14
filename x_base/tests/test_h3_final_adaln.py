@@ -1,4 +1,4 @@
-"""CPU regressions for the dual Ref2VA cache, including warm request switches."""
+"""CPU regressions for the dual H3 video cache, including warm request switches."""
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +20,7 @@ def write_table(path, *, dual=True, broken=False):
     save_file(data, str(path), metadata={"num_steps": "3", "num_blocks": "1"})
 
 
-@pytest.mark.parametrize("condition,extra", [("video", [3]), ("audio", [4]), ("both", [3, 4])])
+@pytest.mark.parametrize("condition,extra", [("none", []), ("video", [3]), ("audio", [4]), ("both", [3, 4])])
 def test_dual_table_round_trip(tmp_path, monkeypatch, condition, extra):
     path = tmp_path / "table.safetensors"
     write_table(path)

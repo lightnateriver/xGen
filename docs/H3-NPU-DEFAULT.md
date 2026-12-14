@@ -14,8 +14,8 @@ NPU B3 当前推荐使用 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffu
 | 进程、DiT SP、文本 TP | 8 / 8 / 8 |
 | Base 步数与表 | 20 次实际计算，对应 21 个调度点 |
 | Linear / attention | `matmul_quant=int8` / `atten=vc`（VC ExpCast） |
-| Ref2VA 噪声 | `h3_noise_mode=omni`，参考、视频、音频分别从请求 seed 开始抽样 |
-| AdaLN | Ref2VA 调度缓存默认 `h3_final_adaln=int8`，末层 W8A8 投影结果存为 BF16，主块仍用原表。完整权重无缓存路径不变。参见[切换和旧表兼容](H3-NPU-V073-HANDOFF.md#standalone) |
+| Base 视频噪声 | T2VA、I2VA（FL2VA）和 Ref2VA 默认 `h3_noise_mode=omni`，每个视觉条件、目标视频和目标音频分别从请求 seed 开始抽样 |
+| AdaLN | 三种任务的调度缓存默认 `h3_final_adaln=int8`，末层 W8A8 投影结果存为 BF16，主块仍用原表。完整权重无缓存路径不变。参见[切换和旧表兼容](H3-NPU-V073-HANDOFF.md#standalone) |
 | 调度 | 组件默认并行、请求内条件复用；Ref2VA 用 PHAA7 / auto，T2VA/I2VA 用 PHAA2 / resident |
 | Token Refiner | SP8、attention 经 VC 管理器，整个模块按原 INT8 排除规则保持 BF16；T2VA/I2VA/Ref2VA 均默认不分块（0） |
 | 视频 decoder | tiles，复用 Diffusers `pipe.vae`，`vae_matmul_quant=none`；Linear FP16 存储，其余参数 FP32 |

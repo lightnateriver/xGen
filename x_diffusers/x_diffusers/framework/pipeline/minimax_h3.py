@@ -213,10 +213,6 @@ class H3ReferenceSetupStep(MiniMaxH3Ref2VASetupStep):
                 default=None,
                 description="Ref2VA reference image sizing: diffusers, max, or match.",
             ),
-            InputParam(
-                name="h3_noise_mode", type_hint=str, default="omni" if device_type() == "npu" else "legacy",
-                description="Noise streams for this Ref2VA request.",
-            ),
         ]
 
     @torch.no_grad()
@@ -403,32 +399,36 @@ def _make_fast_set_timesteps_step():
     return H3FastSetTimestepsStep()
 
 
-def install_reference_setup(pipe):
-    # A named Diffusers workflow exposes its flattened setup step directly.
+def install_video_setup(pipe, task_type):
+    """Adapt the named Ref2VA workflow or both branches of the shared Base pipeline."""
     from diffusers.modular_pipelines.minimax_h3.before_denoise import (
         MiniMaxH3PrepareConditionLatentsStep,
         MiniMaxH3PrepareLatentsStep,
         MiniMaxH3SetTimestepsStep,
     )
-    from .h3_noise import Ref2VAConditionNoise, Ref2VAInitialNoise
+    from .h3_noise import H3ConditionNoise, H3InitialNoise
 
     blocks = pipe.blocks
-    # Keep noise handling local to this workflow, including the overlap path.
-    replacements = {
-        MiniMaxH3Ref2VASetupStep: H3ReferenceSetupStep,
-        MiniMaxH3PrepareConditionLatentsStep: Ref2VAConditionNoise,
-        MiniMaxH3PrepareLatentsStep: Ref2VAInitialNoise,
-    }
-    installed = set()
-    for name, block in list(blocks.sub_blocks.items()):
-        if type(block) in replacements:
-            blocks.sub_blocks[name] = replacements[type(block)]()
-            installed.add(type(block))
-        elif isinstance(block, MiniMaxH3SetTimestepsStep):
-            blocks.sub_blocks[name] = _make_fast_set_timesteps_step()
-    if installed != replacements.keys():
-        raise RuntimeError("The Diffusers Ref2VA workflow changed its setup or noise steps")
-    if device_type() == "npu":
+    if task_type == "ref2va":
+        workflows = {"ref2va": blocks}
+    else:
+        # A resident pipeline can alternate text-only and keyframe requests.
+        denoise = blocks.sub_blocks["denoise"].sub_blocks
+        workflows = {key: denoise[key] for key in ("t2va", "fl2va")}
+    for task, workflow in workflows.items():
+        replacements = {MiniMaxH3PrepareLatentsStep: H3InitialNoise}
+        if task != "t2va":
+            replacements[MiniMaxH3PrepareConditionLatentsStep] = H3ConditionNoise
+        if task == "ref2va":
+            replacements[MiniMaxH3Ref2VASetupStep] = H3ReferenceSetupStep
+        for name, block in list(workflow.sub_blocks.items()):
+            if type(block) in replacements:
+                workflow.sub_blocks[name] = replacements.pop(type(block))()
+            elif task == "ref2va" and isinstance(block, MiniMaxH3SetTimestepsStep):
+                workflow.sub_blocks[name] = _make_fast_set_timesteps_step()
+        if replacements:
+            raise RuntimeError(f"The Diffusers {task} workflow changed its setup or noise steps")
+    if task_type == "ref2va" and device_type() == "npu":
         from .h3_keep_steps import install_keep_steps
 
         install_keep_steps(blocks)

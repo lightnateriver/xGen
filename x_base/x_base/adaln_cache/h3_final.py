@@ -1,4 +1,4 @@
-"""MiniMax-H3 Ref2VA output AdaLN, matching the Omni NPU W8A8 projection.
+"""MiniMax-H3 Base video output AdaLN, matching the Omni NPU W8A8 projection.
 
 Only the projection is quantized. Its output is stored as BF16, independently
 of the storage quantization used for the main schedule cache.
@@ -25,7 +25,7 @@ def _load_weights(source, device):
     index = Path(source) / "diffusion_pytorch_model.safetensors.index.json"
     if not index.is_file():
         raise FileNotFoundError(
-            f"Need original Ref2VA weights at {index} to upgrade the legacy AdaLN table. "
+            f"Need original MiniMax-H3 weights at {index} to upgrade the legacy AdaLN table. "
             "Prepare a dual table with prepare_h3_base_cache.py or use --h3_final_adaln bf16."
         )
     mapping = json.loads(index.read_text(encoding="utf-8"))["weight_map"]

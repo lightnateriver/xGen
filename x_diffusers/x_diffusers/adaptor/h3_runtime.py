@@ -352,22 +352,29 @@ def load_h3_references(paths):
     return [loaders[h3_reference_media_kind(path)].from_file(path) for path in paths]
 
 
+def _is_h3_base_video(args):
+    return (getattr(args, "model", None) == "MiniMax-H3"
+            and getattr(args, "task_type", None) in ("t2va", "fl2va", "ref2va")
+            and not getattr(args, "h3_refiner", False))
+
+
 def prepare_h3_media(pipe, args, parameters):
     """Load ordered references and select the same AdaLN table on every entry."""
     from .validation import h3_reference_conditioning, h3_reference_image_resize_mode
 
+    if _is_h3_base_video(args):
+        from x_base.device import device_type
+
+        if device_type() == "npu":
+            noise = getattr(args, "h3_noise_mode", "omni")
+            if noise not in ("omni", "legacy"):
+                raise ValueError("h3_noise_mode must be omni or legacy")
+            parameters["h3_noise_mode"] = noise
+            logger.info("H3 %s noise mode=%s", args.task_type, noise)
+
     paths = getattr(args, "reference_paths", None)
     if paths:
         parameters["references"] = load_h3_references(paths)
-        if getattr(args, "task_type", None) == "ref2va" and not getattr(args, "h3_refiner", False):
-            from x_base.device import device_type
-
-            if device_type() == "npu":
-                noise = getattr(args, "h3_noise_mode", "omni")
-                if noise not in ("omni", "legacy"):
-                    raise ValueError("h3_noise_mode must be omni or legacy")
-                parameters["h3_noise_mode"] = noise
-                logger.info("H3 Ref2VA noise mode=%s", noise)
         mode = h3_reference_image_resize_mode(args)
         if mode is not None:
             parameters["h3_reference_image_resize_mode"] = mode
@@ -394,10 +401,10 @@ def select_h3_adaln(pipe, args, conditioning):
         from x_base.adaln_cache import install_adaln_cache
 
         cache = install_adaln_cache(pipe, args.adaln_cache_file, conditioning_type=conditioning)
-    if (getattr(args, "model", None) == "MiniMax-H3" and args.task_type == "ref2va"
-            and not getattr(args, "h3_refiner", False) and getattr(cache, "_device", None) == "npu"):
+    if _is_h3_base_video(args) and getattr(cache, "_device", None) == "npu":
         mode = getattr(args, "h3_final_adaln", "int8")
-        cache.select_final(mode, source=Path(args.pretrained_model_name_or_path) / "transformer_ref")
+        partition = "transformer_ref" if args.task_type == "ref2va" else "transformer"
+        cache.select_final(mode, source=Path(args.pretrained_model_name_or_path) / partition)
         logger.info("H3 final AdaLN mode=%s conditioning=%s", mode, conditioning)
 
 

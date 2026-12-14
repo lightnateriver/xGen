@@ -80,10 +80,10 @@ python tools/adaln_cache/prepare_h3_base_cache.py \
 
 #### 独立版的噪声与末层 AdaLN
 
-- NPU Base Ref2VA 默认 `--h3_noise_mode omni`。每个视觉参考、目标视频和目标音频都从请求 seed 开始，使用 CPU FP32 生成噪声。视觉参考按 Omni 的规则截取扩展时间维的前缀。常规和重叠编码使用同一规则。选择 `legacy` 可恢复共用生成器的顺序抽样。
+- NPU Base T2VA、I2VA（FL2VA）和 Ref2VA 默认 `--h3_noise_mode omni`。每个首尾帧或视觉参考、目标视频和目标音频都从请求 seed 开始，使用 CPU FP32 生成噪声。视觉条件按 Omni 的规则截取扩展时间维的前缀。常规和重叠编码使用同一规则。选择 `legacy` 可恢复共用生成器的顺序抽样。
 - 开启 `--adaln_cache_file` 时，默认 `--h3_final_adaln int8`。时间嵌入保留 FP32，`norm_out.linear` 使用 NPU W8A8 矩阵乘生成 BF16 的 shift 和 scale。50 个 DiT 块的表和 VAE 路径保持原样。选择 `bf16` 可使用原末层表。
-- 上面的制表命令同时写入原末层及 `final_w8a8_timesteps`、`final_w8a8_rows`。旧表仍可用，首次选中 INT8 时只从同源 `$H3_MODEL/transformer_ref` 的分片索引读取时间嵌入和输出投影共 6 个张量，按当前调度和条件预计算，保存在进程内，原文件不变。缺少所需权重会报错。已部署剥离版的环境可在制表机生成新表再分发。
-- 日志检查 `H3 Ref2VA noise mode=omni` 和 `H3 final AdaLN mode=int8`。复现下方历史配置时指定新的 `H3_RUN`，执行 `H3_NOISE_MODE=legacy H3_FINAL_ADALN=bf16 bash tools/h3_sp8/xgen.sh peak image5 3`。两个开关独立于主干的 `--matmul_quant`，不修改 Omni 服务。
+- [两种制表命令](H3-MODELS.md#adaln-npu)均写入原末层及 `final_w8a8_timesteps`、`final_w8a8_rows`。旧表首次选中 INT8 时按当前调度和条件在进程内补算末层，原文件不变。T2VA 和 I2VA 从 `$H3_MODEL/transformer` 读取时间嵌入和输出投影的 6 个张量，Ref2VA 从 `$H3_MODEL/transformer_ref` 读取。缺少所需权重时会报错。仅部署剥离权重的环境可在制表机生成新表再分发。
+- 日志检查 `H3 t2va noise mode=omni`、`H3 fl2va noise mode=omni` 或 `H3 ref2va noise mode=omni`，并核对 `H3 final AdaLN mode=int8`。复现下方历史配置时指定新的 `H3_RUN`，执行 `H3_NOISE_MODE=legacy H3_FINAL_ADALN=bf16 bash tools/h3_sp8/xgen.sh peak image5 3`。两个开关独立于主干的 `--matmul_quant`，不修改 Omni 服务。
 
 先按[VC-Attention 安装文档](H3-NPU-DEFAULT.md#vc)安装带原生 ExpCast、gain 和 bridge 的版本。在当前 CANN 环境编译以下库。已安装 VC 但脚本未找到基础 OPP 时，传入 `--stock-opp` 指向 `packages/vendors/vc_laser_quant_pv_runtime_cores`。
 

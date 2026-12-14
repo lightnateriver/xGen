@@ -3376,6 +3376,9 @@ def _run_transformer_blocks(
     attention_mask: Optional[torch.Tensor],
 ) -> torch.Tensor:
     """Run transformer blocks with optional gradient checkpointing."""
+    plan = getattr(self, "_h3_native_stack", None)
+    if plan is not None:
+        return plan(self, hidden_states, temb, adaln_indices, rotary_emb, attention_mask)
     kernel = _can_run_fused_residual_norm_chain(self, hidden_states, adaln_indices)
     if kernel is not None and len(self.transformer_blocks) > 0:
         blocks = self.transformer_blocks

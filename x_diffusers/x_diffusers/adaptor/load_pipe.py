@@ -508,14 +508,32 @@ def configure_h3_image_attention(args, backend):
     """Select Image attention through the shared operator manager."""
     from x_base import attention_manager
 
+    fast = getattr(args, "image_npu_fusions", False)
+    if (fast or getattr(args, "image_vae_vit_opt", False) or args.atten in ("vc", "vc_v6")) and backend != "npu":
+        raise ValueError("Image VC and fused operators require an Ascend NPU")
+    if args.atten in ("vc", "vc_v6"):
+        from x_base.operator.vc_attention import is_vc_int8pv_ready
+        attention_manager.configure_npu_attention("vc")
+        if attention_manager._vc_backend._attention is None:
+            raise RuntimeError("Image VC needs the native ExpCast provider")
+        if args.atten == "vc_v6":
+            # Only the 50 main blocks use v6. The short Token Refiner stays on SDPA.
+            attention_manager.configure_npu_attention("none")
+            if not is_vc_int8pv_ready():
+                raise RuntimeError("Image vc_v6 requires the INT8-PV override OPP")
+        return
     if args.atten == "laser":
         if backend != "npu":
             raise ValueError("Laser attention requires an Ascend NPU")
         from x_base.operator.attention import LA_AVAILABLE
         if not LA_AVAILABLE:
             raise RuntimeError("Laser attention was requested but MindIE-SD is unavailable")
+        if getattr(attention_manager, "is_vc_attention", False):
+            attention_manager.configure_npu_attention("none")
         attention_manager.enable_laser_attention()
     else:
+        if getattr(attention_manager, "is_vc_attention", False):
+            attention_manager.configure_npu_attention("none")
         attention_manager.disable_laser_attention()
 
 
@@ -628,7 +646,13 @@ def _place_h3_image_dit(transformer, args, *, device, low_cpu_mem_usage):
         )
     if getattr(args, "image_condition_cache", False):
         install_image_condition_cache(transformer)
-    if getattr(args, "image_local_input", False):
+    if getattr(args, "image_npu_fusions", False):
+        from x_diffusers.framework.transformer.minimax_h3_image_npu import ImageNPUBlocks
+
+        transformer._xgen_image_nz = _apply_selective_nz_weights(transformer)
+        fast_blocks = ImageNPUBlocks(transformer, args.atten, getattr(args, "image_ff_chunk", 0))
+        install_image_local_input(transformer, fast_blocks=fast_blocks)
+    elif getattr(args, "image_local_input", False):
         install_image_local_input(transformer)
 
 
@@ -666,6 +690,9 @@ def load_minimax_h3_image_pipe(args, *, device, world):
 
     # The upstream VAE keeps its required FP32 operations and latent normalization.
     pipe.vae.to(device=device)
+    if getattr(args, "image_vae_vit_opt", False):
+        from x_diffusers.framework.vae.minimax_h3_image import optimize_image_decoder
+        optimize_image_decoder(pipe.vae.decoder, device)
     vae_parallel = getattr(args, "image_vae_parallel", False) and world > 1
     vae_decode_batch = getattr(args, "image_vae_decode_batch_size", 1)
     if vae_parallel or vae_decode_batch > 1:
@@ -958,7 +985,6 @@ def _finish_pipeline(pipe, args, options=None):
 
 def load_pipe(args, *, build_options=None, model=None):
     """Build a ready-to-run pipeline through one application entry point."""
-    initialize_framework()
     if (model or getattr(args, 'model', None)) == 'MiniMax-H3-Image':
         from x_diffusers.adaptor.validation import resolve_image_text_options
         from x_diffusers.adaptor.validation import validate_h3_image_options as _validate_request_options
@@ -966,9 +992,11 @@ def load_pipe(args, *, build_options=None, model=None):
         world = dist.get_world_size() if dist.is_initialized() else 1
         resolve_image_text_options(args, backend)
         _validate_request_options(args, world)
+        initialize_framework()
         configure_h3_image_attention(args, backend)
         device = torch.device(backend, torch.get_device_module(backend).current_device())
         return load_minimax_h3_image_pipe(args, device=device, world=world)
+    initialize_framework()
     if (build_options is not None and build_options.lora_after_setup and args.lora_path_list
             and build_options.fsdp_for_lora is not None):
         # Component defaults and startup validation must see the final weight owner.
@@ -1466,6 +1494,7 @@ def _apply_selective_nz_weights(model):
     finally:
         torch.npu.config.allow_internal_format = prev_allow
     logger.info("H3_MATMUL_NZ=1: converted %d WeightQuantLinearModule weights (out>=%d) to FRACTAL_NZ (29)", converted, min_out)
+    return converted
 
 
 def prepare_h3_refiner(manager, args):

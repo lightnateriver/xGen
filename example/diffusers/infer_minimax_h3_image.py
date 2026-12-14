@@ -1,4 +1,4 @@
-"""Run fixed-six-step H3 Image T2I/edit with xGen SP4 and text TP4."""
+"""Run six-step H3 Image T2I/edit with xGen."""
 import argparse
 import os
 import json
@@ -19,9 +19,13 @@ def build_parser():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--sp", type=int, default=4)
     parser.add_argument("--text_encoder_tp", type=int, default=4)
-    parser.add_argument("--atten", choices=("none", "laser"), default="none")
+    parser.add_argument("--atten", choices=("none", "laser", "vc", "vc_v6"), default="none")
     parser.add_argument("--warmup", type=int, default=0)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--image_npu_fusions", action="store_true",
+                        help="Resident W8A8 DiT with NZ, fused indexed RMS/AdaLN, shared QKV and SwiGLU")
+    parser.add_argument("--image_vae_vit_opt", action="store_true",
+                        help="NPU ViT decoder fast path using the shared H3 FP16 attention kernel")
     parser.add_argument("--image_dit_tp", type=int, default=1)
     parser.add_argument("--image_ff_chunk", type=int, default=0)
     parser.add_argument("--image_laser_dense_tail", type=int, default=0)
@@ -101,9 +105,11 @@ def run_image(args, pipe=None):
                       sp=args.sp, text_encoder_tp=args.text_encoder_tp, attention=args.atten,
                       sequence_length=getattr(pipe.transformer, "_xgen_image_sp_state", {}).get("sequence_length"),
                       pipeline_reused=pipeline_reused,
+                      npu_hits=dict(getattr(pipe.transformer, "_xgen_image_hits", {})),
+                      nz_weights=getattr(pipe.transformer, "_xgen_image_nz", 0),
                       initialization_s=initialization_s, warmup=args.warmup, records=records,
                       optimization_options={name: getattr(args, name, None) for name in (
-                          "image_adaln_table", "image_resident", "image_int8", "image_dit_tp", "image_fused_qkv",
+                          "image_npu_fusions", "image_vae_vit_opt", "image_adaln_table", "image_resident", "image_int8", "image_dit_tp", "image_fused_qkv",
                           "image_condition_cache", "image_refiner_sp", "image_vision_sp", "image_vae_parallel",
                           "image_ff_chunk", "image_swiglu", "image_fused_rope", "image_laser_dense_tail", "image_rgb8_output",
                           "image_local_input", "image_vae_gather_once", "image_vae_decode_batch_size",

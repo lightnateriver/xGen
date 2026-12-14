@@ -71,3 +71,23 @@ def install_image_vae_parallel(vae, group, *, gather_once=False, decode_batch_si
     vae._encode = MethodType(lambda self, x: tiled(self, x, "encode"), vae)
     vae._decode = MethodType(lambda self, x: tiled(self, x, "decode"), vae)
     vae._xgen_tile_parallel_enabled = True
+
+
+def optimize_image_decoder(decoder, device):
+    """Use the Image 32-channel rotary specialization. Preserve all anchors and I/O projections."""
+    import torch_npu
+    from .h3_vae_vit import _install_vae_vit_opt
+
+    blocks = decoder.transformer_blocks
+    _install_vae_vit_opt(decoder, device)
+    previous = getattr(torch.npu.config, "allow_internal_format", False)
+    try:
+        torch.npu.config.allow_internal_format = True
+        for layer in blocks.modules():
+            if isinstance(layer, torch.nn.Linear):
+                layer.to(dtype=torch.float16)
+                layer.weight = torch.nn.Parameter(
+                    torch_npu.npu_format_cast(layer.weight.detach().contiguous(), 29), requires_grad=False,
+                )
+    finally:
+        torch.npu.config.allow_internal_format = previous

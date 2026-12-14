@@ -10,12 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ArchitectureTests(unittest.TestCase):
-    def test_h3_model_components_use_two_files_per_layer(self):
+    def test_h3_model_components_and_pipeline_helpers_have_explicit_layout(self):
         framework = ROOT / "x_diffusers/x_diffusers/framework"
         for area in ("pipeline", "transformer", "vae"):
             with self.subTest(area=area):
                 names = {path.name for path in (framework / area).glob("*h3*.py")}
-                self.assertEqual(names, {"minimax_h3.py", "minimax_h3_image.py"})
+                expected = {"minimax_h3.py", "minimax_h3_image.py"}
+                if area == "pipeline":
+                    expected.update({"h3_keep_steps.py", "h3_noise.py"})
+                self.assertEqual(names, expected)
                 self.assertEqual(list((framework / area / "h3").glob("*.py")), [])
 
     def test_model_settings_have_no_asset_or_device_imports(self):

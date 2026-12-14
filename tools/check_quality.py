@@ -13,6 +13,7 @@ TESTS = (
     "tests/test_pipeline_build.py",
     "tests/test_batch_inference.py",
     "tests/test_runtime_boundaries.py",
+    "tests/test_h3_stack_plan_cpu.py",
     "x_diffusers/tests/test_h3_workflow_selection.py",
     "x_diffusers/tests/test_h3_component_defaults.py",
     "x_diffusers/tests/test_h3_npu_residency.py",

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xgen-vllm-omni"
+version = "0.7.2.dev36"
+description = "Opt-in xGen MiniMax-H3 backend for vLLM-Omni on Ascend"
+requires-python = ">=3.10"
+
+[project.entry-points."vllm_omni.general_plugins"]
+xgen = "x_vllm_omni.plugin:register"
+
+[tool.setuptools]
+packages = ["x_vllm_omni"]

@@ -8,6 +8,8 @@ import logging
 import os
 import time
 
+from x_diffusers.framework.h3_config import H3_KEEP_STEPS_DISABLED, h3_keep_steps_disabled
+
 from .validation import h3_schedule_points as schedule_points
 
 logger = logging.getLogger(__name__)
@@ -134,7 +136,20 @@ def run_video_request(pipe, args, parameters, *, output):
         residency = getattr(pipe, "_h3_npu_residency", None)
         if residency is None:
             raise RuntimeError("Automatic NPU residency was not installed on this pipeline")
+    reference_context = nullcontext()
+    keep_steps = getattr(args, "h3_keep_steps", H3_KEEP_STEPS_DISABLED)
+    if not h3_keep_steps_disabled(keep_steps):
+        from x_base.device import device_type
+
+        if device_type() != "npu":
+            raise ValueError("H3 keep_steps requires NPU")
+        from x_diffusers.framework.pipeline.h3_keep_steps import keep_steps_request
+
+        reference_context = keep_steps_request(
+            keep_steps, args.num_inference_steps, parameters.get("references") or (),
+        )
     with (
+        reference_context,
         residency.request() if residency is not None else nullcontext(),
         base_temporal_padding(pipe, parameters["num_frames"]),
         fusion_context(transformer),
@@ -337,9 +352,25 @@ def load_h3_references(paths):
     return [loaders[h3_reference_media_kind(path)].from_file(path) for path in paths]
 
 
+def _is_h3_base_video(args):
+    return (getattr(args, "model", None) == "MiniMax-H3"
+            and getattr(args, "task_type", None) in ("t2va", "fl2va", "ref2va")
+            and not getattr(args, "h3_refiner", False))
+
+
 def prepare_h3_media(pipe, args, parameters):
     """Load ordered references and select the same AdaLN table on every entry."""
     from .validation import h3_reference_conditioning, h3_reference_image_resize_mode
+
+    if _is_h3_base_video(args):
+        from x_base.device import device_type
+
+        if device_type() == "npu":
+            noise = getattr(args, "h3_noise_mode", "omni")
+            if noise not in ("omni", "legacy"):
+                raise ValueError("h3_noise_mode must be omni or legacy")
+            parameters["h3_noise_mode"] = noise
+            logger.info("H3 %s noise mode=%s", args.task_type, noise)
 
     paths = getattr(args, "reference_paths", None)
     if paths:
@@ -369,7 +400,12 @@ def select_h3_adaln(pipe, args, conditioning):
             or getattr(cache, "_source_file", None) != str(Path(cache_file).resolve())):
         from x_base.adaln_cache import install_adaln_cache
 
-        install_adaln_cache(pipe, args.adaln_cache_file, conditioning_type=conditioning)
+        cache = install_adaln_cache(pipe, args.adaln_cache_file, conditioning_type=conditioning)
+    if _is_h3_base_video(args) and getattr(cache, "_device", None) == "npu":
+        mode = getattr(args, "h3_final_adaln", "int8")
+        partition = "transformer_ref" if args.task_type == "ref2va" else "transformer"
+        cache.select_final(mode, source=Path(args.pretrained_model_name_or_path) / partition)
+        logger.info("H3 final AdaLN mode=%s conditioning=%s", mode, conditioning)
 
 
 def generate_h3_images(

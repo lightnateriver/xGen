@@ -11,6 +11,7 @@ Resolve the repository root from this skill's location and run commands there. U
 
 | Route | Documentation |
 |---|---|
+| V0.7.3 · 8 × 910B3 Ref2VA, standalone peak or vLLM-Omni v0.35.0rc1 | [Reproduction handoff](../../../docs/H3-NPU-V073-HANDOFF.md) |
 | Video: T2VA, first/last frames, Ref2VA | [Video guide](../../../docs/H3-VIDEO-QUICKSTART.md) |
 | CUDA Base | [CUDA dependencies, defaults and rollback](../../../docs/H3-CUDA.md) |
 | NPU Base | [VC/fusion installation and defaults](../../../docs/H3-NPU-DEFAULT.md) |
@@ -36,4 +37,4 @@ Keep prompt bytes, reference order, source video audio settings, seed, weights, 
 
 For offline output, check the file, dimensions, frame rate, audio and complete FFmpeg decoding. For a service, verify the protocol's success status and that the published file downloads and decodes. Human image/video/audio review remains separate from technical success.
 
-Report initialization, warmed generation, publication and client wait separately when measured. Keep errors and missing coverage visible. The repository's lightweight checks and their limits are documented under [architecture](../../../docs/ARCHITECTURE.md#validation); dedicated benchmark scripts and historical qualification records are no longer maintained here.
+Report initialization, warmed generation, publication and client wait separately when measured. Keep errors and missing coverage visible. See [architecture](../../../docs/ARCHITECTURE.md#validation) for lightweight checks. For the V0.7.3 Ref2VA comparison, run [the replay tools](../../../tools/h3_sp8) with the handoff's matched recipe. Reserve the peak recipe for image references, with DEBUG_TIME unset. Verify the input hashes before comparing with published numbers.

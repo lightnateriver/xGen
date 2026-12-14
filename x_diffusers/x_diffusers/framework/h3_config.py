@@ -7,6 +7,12 @@ from typing import Any, Mapping, Protocol
 # LightX2V 768P eight-step weights shared by inference and asset preparation.
 H3_TURBO8_LORA_SHA256 = "9b0efe3613b43a84e30febaa43af27432ea9d0711eac7bba904b2556b175f6d4"
 
+H3_KEEP_STEPS_DISABLED = 100
+
+
+def h3_keep_steps_disabled(value):
+    return value is None or (type(value) is int and value == H3_KEEP_STEPS_DISABLED)
+
 
 @dataclass(frozen=True)
 class H3ReferenceFeatures:

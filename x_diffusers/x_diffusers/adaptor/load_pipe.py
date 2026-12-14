@@ -736,10 +736,12 @@ def load_minimax_h3_pipe(args):
 
     from x_diffusers.adaptor.load_pipe import configure_h3_reference_image_size as configure_reference_image_size
     configure_reference_image_size(pipe, args)
-    if task_type == "ref2va" and not getattr(args, "h3_refiner", False):
-        from x_diffusers.framework.pipeline.minimax_h3 import install_reference_setup
+    if not getattr(args, "h3_refiner", False) and (
+        task_type == "ref2va" or (task_type in ("t2va", "fl2va") and device_type() == "npu")
+    ):
+        from x_diffusers.framework.pipeline.minimax_h3 import install_video_setup
 
-        install_reference_setup(pipe)
+        install_video_setup(pipe, task_type)
 
     # The selected workflow determines components, independently of optimization choices.
     component_options = ({"workflow": "fl2va"} if task_type in ("t2va", "fl2va")

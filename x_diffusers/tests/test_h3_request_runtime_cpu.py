@@ -21,6 +21,62 @@ from x_diffusers.adaptor.h3_runtime import (
 
 
 class RequestRuntimeTests(unittest.TestCase):
+    def test_final_adaln_uses_the_matching_npu_base_video_partition(self):
+        from argparse import ArgumentParser
+        from x_diffusers.adaptor.config import add_h3_aliases
+        from x_diffusers.adaptor.h3_runtime import select_h3_adaln
+
+        parser = add_h3_aliases(ArgumentParser())
+        args = parser.parse_args([])
+        self.assertEqual(args.h3_noise_mode, "omni")
+        self.assertEqual(parser.parse_args(["--h3_noise_mode", "legacy"]).h3_noise_mode, "legacy")
+        self.assertEqual(args.h3_final_adaln, "int8")
+        args.model, args.task_type = "MiniMax-H3", "ref2va"
+        args.pretrained_model_name_or_path = "/model"
+        args.adaln_cache_file = str(Path("table").resolve())
+        cache = SimpleNamespace(_source_file=args.adaln_cache_file, _conditioning_type="video",
+                                _device="npu", select_final=Mock())
+        pipe = SimpleNamespace(transformer=SimpleNamespace(_adaln_cache=cache))
+        for task, condition, partition in [
+            ("t2va", "none", "transformer"),
+            ("fl2va", "video", "transformer"),
+            ("ref2va", "video", "transformer_ref"),
+        ]:
+            with self.subTest(task=task):
+                args.task_type, cache._conditioning_type = task, condition
+                for mode in ("int8", "bf16"):
+                    args.h3_final_adaln = mode
+                    select_h3_adaln(pipe, args, condition)
+                    cache.select_final.assert_called_once_with(mode, source=Path("/model") / partition)
+                    cache.select_final.reset_mock()
+                args.h3_refiner = True
+                select_h3_adaln(pipe, args, condition)
+                args.h3_refiner, cache._device = False, "cuda"
+                select_h3_adaln(pipe, args, condition)
+                cache.select_final.assert_not_called()
+                cache._device = "npu"
+
+    def test_noise_mode_is_per_request_and_independent_of_cache(self):
+        from x_diffusers.adaptor.h3_runtime import prepare_h3_media
+
+        for task in ("t2va", "fl2va", "ref2va"):
+            args = SimpleNamespace(model="MiniMax-H3", task_type=task)
+            device = SimpleNamespace(device_type=lambda: "npu")
+            with self.subTest(task=task), patch.dict(sys.modules, {"x_base.device": device}):
+                params = {}
+                prepare_h3_media(object(), args, params)
+                self.assertEqual(params["h3_noise_mode"], "omni")
+                args.h3_noise_mode = "legacy"
+                prepare_h3_media(object(), args, params)
+                self.assertEqual(params["h3_noise_mode"], "legacy")
+                args.h3_noise_mode = "invalid"
+                with self.assertRaisesRegex(ValueError, "h3_noise_mode"):
+                    prepare_h3_media(object(), args, {})
+                params = {}
+                device.device_type = lambda: "cuda"
+                prepare_h3_media(object(), args, params)
+                self.assertNotIn("h3_noise_mode", params)
+
     def test_disabled_turbo_sla_needs_no_scheduler_or_accelerator_imports(self):
         original_import = builtins.__import__
 

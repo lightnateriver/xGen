@@ -1,0 +1,187 @@
+{
+  "date": "2026-12-13",
+  "hardware": "8 x Ascend 910B3 64 GiB",
+  "source_commit": "b0a3737904d993f3a04d54c17020e5f5e96e0aba",
+  "omni_commit": "3c25397fae0dad53c8c6fbadc8b569dfaf830af4",
+  "wheel_sha256": "d1c608aeb595747f3bd647bedbd47d3dec2bef01a69e415f38a20c7e139121db",
+  "seed": 42,
+  "steps": 20,
+  "sp": 8,
+  "resolution": [
+    1344,
+    768
+  ],
+  "fps": 24,
+  "timing": "seconds",
+  "launch_check_image5": {
+    "peak": [
+      {
+        "sha256": "917339b502b74b18e9340a0013dfab6e56e56b5def9d2bf4b5c630989fea3ad0",
+        "warmup": true,
+        "seconds": 48.306225538253784,
+        "wall_seconds": 103.82433168916032,
+        "peak_allocated_gib": 41.51860427856445
+      },
+      {
+        "sha256": "917339b502b74b18e9340a0013dfab6e56e56b5def9d2bf4b5c630989fea3ad0",
+        "warmup": false,
+        "seconds": 43.048617362976074,
+        "wall_seconds": 43.09026635577902,
+        "peak_allocated_gib": 38.05945587158203
+      },
+      {
+        "sha256": "917339b502b74b18e9340a0013dfab6e56e56b5def9d2bf4b5c630989fea3ad0",
+        "warmup": false,
+        "seconds": 42.821308612823486,
+        "wall_seconds": 42.86272006900981,
+        "peak_allocated_gib": 38.05945587158203
+      },
+      {
+        "sha256": "917339b502b74b18e9340a0013dfab6e56e56b5def9d2bf4b5c630989fea3ad0",
+        "warmup": false,
+        "seconds": 42.89516878128052,
+        "wall_seconds": 42.935155323240906,
+        "peak_allocated_gib": 38.05945587158203
+      }
+    ],
+    "omni": [
+      {
+        "sha256": "29ed39f80a2f92c1c2e531ba5557751bf5e7d9b8cf67259af33d7b9ec9acde9c",
+        "warmup": true,
+        "seconds": 159.75121193239465
+      },
+      {
+        "sha256": "a2f11a28d873f9194a58c41ddf9674d96787f6c8328cf78c39c2bb6a4fa28b6c",
+        "warmup": false,
+        "seconds": 47.51585763087496
+      }
+    ]
+  },
+  "omni_check_per_rank": {
+    "sp8": 1000,
+    "dit": 20,
+    "f2bc": 2000,
+    "swiglu": 1000,
+    "pv16": 50,
+    "pv8": 100,
+    "pv7_k4096": 850,
+    "decoder_nz": 146,
+    "adaln_hits": 1020,
+    "adaln_misses": 0,
+    "dit_reuse": 1,
+    "dit_nz_reuse": 200
+  },
+  "comparison": [
+    {
+      "case": "image5",
+      "frames": 124,
+      "tokens": 48957,
+      "padded": 49152,
+      "native": {
+        "seconds": 80.34214283991605,
+        "dit": 65.380891,
+        "audio": 0.961524,
+        "sha256": "97e7dc2b558b9a48d7885bef27782d213e881ab77326ffdf680e4e5ac5eb94de"
+      },
+      "old": {
+        "seconds": 61.455653494689614,
+        "dit": 47.185456,
+        "audio": 0.96499,
+        "sha256": "fe99c2cd1acc6a1dad0f2b4444d0cefc01c24ff6dc15f1817720b8a835632f46"
+      },
+      "performance": {
+        "seconds": 48.38309279503301,
+        "dit": 40.920521,
+        "audio": 0.977119,
+        "peak_allocated_gib": 28.9961199760437,
+        "sha256": "16d7eb6bb35eb980f205404c9127250791e0dd0aac4bfa855f75949d2bcb2173"
+      },
+      "standalone": {
+        "seconds": 46.4259295463562,
+        "dit": 38.705,
+        "audio": 0.9721785220317543,
+        "peak_allocated_gib": 32.631465911865234,
+        "sha256": "917339b502b74b18e9340a0013dfab6e56e56b5def9d2bf4b5c630989fea3ad0"
+      },
+      "native_vs_performance": {
+        "psnr_rgb": 22.64295026388767,
+        "ssim_y": 0.8825781777981789,
+        "cosine": 0.7797578413601268
+      }
+    },
+    {
+      "case": "image10",
+      "frames": 243,
+      "tokens": 84633,
+      "padded": 86016,
+      "native": {
+        "seconds": 180.0671523027122,
+        "dit": 160.962813,
+        "audio": 1.853732,
+        "sha256": "506c7602610f7ba33807d4e8cc793dbc719078d050efb62d8dfd3502102c1713"
+      },
+      "old": {
+        "seconds": 127.01063984120265,
+        "dit": 110.044098,
+        "audio": 1.850498,
+        "sha256": "027039f5f0202d93decdc6cbf8162a9c6584f3c97022694663458db8da860b73"
+      },
+      "performance": {
+        "seconds": 111.88896738737822,
+        "dit": 102.293809,
+        "audio": 1.849206,
+        "peak_allocated_gib": 29.457650184631348,
+        "sha256": "4a33553c05b243c2ed2611e5e4d4aee3211b9cfebfea518647b95bb9a5d04557"
+      },
+      "standalone": {
+        "seconds": 109.62940311431885,
+        "dit": 100.222,
+        "audio": 0.5676617450080812,
+        "peak_allocated_gib": 36.02507400512695,
+        "sha256": "1baad48fd4d515d86f62e24ec848f0abf2196103fdcaf09c70b38ce00245aa3f"
+      },
+      "native_vs_performance": {
+        "psnr_rgb": 27.465574354785257,
+        "ssim_y": 0.9244371395052216,
+        "cosine": 0.7526157953499765
+      }
+    },
+    {
+      "case": "video5",
+      "frames": 124,
+      "tokens": 54027,
+      "padded": 55296,
+      "native": {
+        "seconds": 94.0896167117171,
+        "dit": 76.583294,
+        "audio": 0.964754,
+        "sha256": "fa64f9ded4cd746293cdb052369d52cd14f32462306caeef9f6ad86e07a4803c"
+      },
+      "old": {
+        "seconds": 73.9472136059776,
+        "dit": 57.708568,
+        "audio": 0.963777,
+        "sha256": "334503742d4104df344e853a28fb40df8cfecc0e6b014700b335ad3306a6caf9"
+      },
+      "performance": {
+        "seconds": 59.09345728717744,
+        "dit": 50.316459,
+        "audio": 0.971355,
+        "peak_allocated_gib": 29.653956413269043,
+        "sha256": "354648e8bd68a33ec869f1211a111de490de9e2e3782902f1deb45e75ce19cd2"
+      },
+      "standalone": {
+        "seconds": 57.41691017150879,
+        "dit": 47.657,
+        "audio": 0.9672444593161345,
+        "peak_allocated_gib": 34.22433853149414,
+        "sha256": "c79624298207223a0608a2956ab45fbfd4b2fcaf3897c38780cb29bd5d522b44"
+      },
+      "native_vs_performance": {
+        "psnr_rgb": 29.723323272677774,
+        "ssim_y": 0.9421013319684614,
+        "cosine": 0.5721331618515219
+      }
+    }
+  ]
+}

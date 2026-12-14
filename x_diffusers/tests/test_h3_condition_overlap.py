@@ -25,6 +25,63 @@ def args(**changes):
     return SimpleNamespace(**values)
 
 
+def test_omni_noise_restarts_each_stream_and_preserves_long_references():
+    from x_diffusers.framework.pipeline.h3_noise import draw_omni, draw_omni_conditions
+
+    def expected(shape):
+        return torch.randn(shape, generator=torch.Generator(device="cpu").manual_seed(42),
+                           device="cpu", dtype=torch.float32)
+
+    image = (1, 24, 1, 4, 6)
+    video = (1, 24, 9, 4, 6)
+    refs = draw_omni_conditions([image, video, image], target_frames=4, seed=42)
+    assert torch.equal(refs[0], expected((1, 24, 7, 4, 6))[:, :, :1])
+    assert torch.equal(refs[1], expected(video))
+    assert torch.equal(refs[0], refs[2])
+    for shape in ((1, 24, 4, 4, 6), (18, 32)):
+        assert torch.equal(draw_omni(shape, 42), expected(shape))
+
+
+@pytest.mark.parametrize("task", ["t2va", "fl2va"])
+def test_shared_video_workflow_omni_and_legacy_draws(task):
+    from diffusers.modular_pipelines.modular_pipeline import PipelineState
+    from diffusers.modular_pipelines.minimax_h3.modular_blocks_minimax_h3 import MiniMaxH3Blocks
+    from diffusers.modular_pipelines.minimax_h3.before_denoise import patchify_video_latents
+
+    pipe = SimpleNamespace(blocks=MiniMaxH3Blocks())
+    overlap.install_video_setup(pipe, "t2va")
+    assert "h3_noise_mode" in {item.name for item in pipe._blocks.inputs}
+    steps = pipe._blocks.sub_blocks["denoise"].sub_blocks[task].sub_blocks
+    patch_size = (1, 2, 2)
+    components = SimpleNamespace(
+        _execution_device=torch.device("cpu"), vae_latent_channels=24, audio_channels=2,
+        audio_latent_channels=32, patch_size=patch_size, keyframe_noise_aug=.999,
+        scheduler=SimpleNamespace(scale_noise=lambda clean, t, noise: noise),
+    )
+    for mode in ("omni", "legacy"):
+        state = PipelineState()
+        generator = torch.Generator(device="cpu").manual_seed(42)
+        for key, value in dict(h3_noise_mode=mode, generator=generator, num_latent_frames=3,
+                               latent_height=4, latent_width=6, num_audio_latents=5).items():
+            state.set(key, value)
+        expected = torch.Generator(device="cpu").manual_seed(42)
+
+        def draw(*shape):
+            if mode == "omni":
+                expected.manual_seed(42)
+            return torch.randn(*shape, generator=expected, device="cpu", dtype=torch.float32)
+
+        if task == "fl2va":
+            state.set("condition_latents", [torch.zeros((1, 24, 1, 4, 6))])
+            state.set("num_condition_video_rows", 6)
+            steps["prepare_condition_latents"](components, state)
+            prefix = draw(1, 24, 4 if mode == "omni" else 1, 4, 6)[:, :, :1]
+            assert torch.equal(state.get("condition_rows"), patchify_video_latents(prefix, patch_size))
+        steps["prepare_latents"](components, state)
+        assert torch.equal(state.get("latents"), patchify_video_latents(draw(1, 24, 3, 4, 6), patch_size))
+        assert torch.equal(state.get("audio_latents"), draw(10, 32))
+
+
 def test_default_off_and_explicit_rollback():
     parser = argparse.ArgumentParser()
     add_h3_aliases(parser)
@@ -209,6 +266,31 @@ def test_audio_waits_until_text_completion(monkeypatch):
         state=State(dict(normalized_references=[SimpleNamespace(has_audio=True)]))
         blocks['text'](pipe,state);blocks['reference'](pipe,state)
     assert pipe.audio_called
+
+
+def test_input_rejection_before_submission_allows_next_request(monkeypatch):
+    pipe, controller = owner(monkeypatch, backend='npu')
+    blocks = pipe._blocks.sub_blocks['nested'].sub_blocks
+    originals = dict(blocks)
+    with pytest.raises(ValueError, match='duration'):
+        with controller.request():
+            raise ValueError('Aligned Ref2VA duration outside supported range')
+    assert pipe._h3_condition_overlap_metrics['failed']
+    assert not controller.failed and not controller.active
+    assert controller.pool is controller.future is None and blocks == originals
+    with controller.request():
+        state = State(dict(normalized_references=[SimpleNamespace(has_audio=False)]))
+        blocks['text'](pipe, state)
+        blocks['reference'](pipe, state)
+    assert controller.metrics['joined'] == 1 and not controller.metrics['failed']
+
+
+def test_unexpected_error_before_submission_prevents_reuse(monkeypatch):
+    pipe, controller = owner(monkeypatch, backend='npu')
+    with pytest.raises(RuntimeError, match='device failure'):
+        with controller.request():
+            raise RuntimeError('device failure')
+    assert controller.failed
 
 
 @pytest.mark.parametrize('where',['text','reference'])

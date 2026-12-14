@@ -36,7 +36,7 @@ def mechanisms(collectives=None):
     names = {"iter_h3_decode_chunks", "decode_spatial_tiles", "H3StreamVAE", "install_video_encoder"}
     functions = [node for node in ast.parse(path.read_text(encoding="utf-8")).body
                  if getattr(node, "name", None) in names]
-    scope = dict(torch=torch, dist=collectives or dist, wraps=wraps, math=math, time=time,
+    scope = dict(os=os, torch=torch, dist=collectives or dist, wraps=wraps, math=math, time=time,
                  logger=logging.getLogger(__name__))
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), scope)
     return SimpleNamespace(**scope)

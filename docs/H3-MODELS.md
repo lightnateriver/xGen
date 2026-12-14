@@ -100,7 +100,7 @@ python tools/adaln_cache/prepare_h3_base_cache.py \
   --stripped-output model-cache/base-ref2va
 ```
 
-第一组用于 T2VA/I2VA，第二组用于 Ref2VA。CUDA 与 NPU 的准备工具、元数据和目录布局分别管理，不混用资产。51 点旧表仍对应 50 次实际计算，不能改文件名后按 20 步使用。
+第一组用于 T2VA/I2VA，第二组用于 Ref2VA。两组都包含 BF16 末层表和 W8A8 投影生成的末层表。NPU Base 默认选择后者。只有旧表时，保留同源的完整 `transformer/`（T2VA、I2VA）或 `transformer_ref/`（Ref2VA）供进程补算末层，或显式使用 `--h3_final_adaln bf16`。CUDA 与 NPU 的准备工具、元数据和目录布局分别管理，不混用资产。51 点旧表仍对应 50 次实际计算，不能改文件名后按 20 步使用。
 
 <a id="refiner"></a>
 ## 2K Refiner 资产

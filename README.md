@@ -2,7 +2,7 @@
 
 xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令行、HTTP 和集成适配。MiniMax-H3 支持文字、首尾帧及图片/视频/音频参考生成；H3-Image 提供独立的图像生成与编辑。
 
-[八卡实测](#h3-results) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [独立启动](#h3-standalone) · [Omni + xGen](#h3-omni) · [Agent 复现交接](docs/H3-NPU-V073-HANDOFF.md) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
+[H3 视频八卡](#h3-results) · [H3-Image 单卡](#h3-image-sp1) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [独立启动](#h3-standalone) · [Omni + xGen](#h3-omni) · [Agent 复现交接](docs/H3-NPU-V073-HANDOFF.md) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
 
 <a id="h3-results"></a>
 ## V0.7.3 · MiniMax-H3 八卡性能
@@ -70,6 +70,26 @@ Base Ref2VA，SP8，1344 × 768，24 fps，124 / 243 帧，Euler 20 步，seed 4
 ### 已测最快记录与适用范围
 
 独立 xGen 在[历史 rain 五图 5 秒测试](docs/H3-NPU-V072-HANDOFF.md)中，单次最低 42.982 s，三次正式中位数 43.177 s，DiT 中位数 38.617 s。本次 `peak` 让文本编码器常驻并重叠条件编码。三组对照采用可连续跑混合输入的 `matched` 配方，文本编码器按需加载。**2.06%～4.22%** 是对照配置下的差距。以上数据只覆盖单请求热态，不能直接推算并发吞吐、冷启动或更长视频。
+
+<a id="h3-image-sp1"></a>
+## V0.7.3 · H3-Image 单卡生成与编辑
+
+[六步文生图与参考图编辑](docs/H3-IMAGE.md) · [单卡安装与运行](docs/H3-IMAGE-SP1-NPU.md) · [45 点性能与 34 点精度](docs/H3-IMAGE-SP1-BENCHMARK.md) · [完整 CSV](docs/benchmarks/h3-image-v073-sp1.csv) · [逐轮记录](docs/benchmarks/h3-image-v073-sp1.json)
+
+2026-12-15 在 **单张 Ascend 910B3 64 GiB** 上，H3-Image 使用六步 PDD 生成 1K、2K、4K 方图。15 组输入覆盖 0、1、2、4、16 张参考图。45 个配置中，原生 vLLM-Omni 0.35 BF16 完成 39 个，xGen 完成 34 个。共同完成的 34 个配置中，加速中位数为 **2.48×**。31 个 VC v6 配置均快于 Omni，加速 1.77×–15.00×，中位数为 2.57×。 另外 3 个完成的配置回退到 VC FP16，速度比为 0.66×–0.69×。
+
+下表列出四组常用输入。每格按 **Omni BF16 秒 / xGen 秒 · 加速倍数** 排列。两边的计时都从内存输入到 RGB8 图像，排除启动、提示词扩写、HTTP 和落盘。下表各点预热 1 次，正式 3 次取中位数，仅 Q1 的 4K Omni 使用 1 次正式记录。
+
+| 输入 | 1K · 1024×1024 | 2K · 2048×2048 | 4K · 4096×4096 |
+|---|---:|---:|---:|
+| T1 · 文生图 | 23.351 / **1.557** · 15.00× | 29.333 / **4.497** · 6.52× | 64.419 / **20.729** · 3.11× |
+| S1 · 1 张 1024×1024 | 26.261 / **3.965** · 6.62× | 28.643 / **7.091** · 4.04× | 73.887 / **24.261** · 3.05× |
+| D1 · 2 张 1024×1024 | 28.235 / **7.090** · 3.98× | 33.273 / **10.822** · 3.07× | 82.787 / **29.665** · 2.79× |
+| Q1 · 4 张 1K 混合宽高比 | 35.041 / **19.672** · 1.78× | 49.903 / **23.249** · 2.15× | 118.762 / **46.157** · 2.57× |
+
+- **部署选择**　xGen `fast` 使用常驻 W8A8、56 头 VC v6 与 ViT 解码优化。有效序列超过 32,768 时自动回退，长序列和多参考图需留意显存。原生 Omni BF16 逐层卸载 DiT 和文本编码器，覆盖了更多大输入。图像和视频请使用独立进程。
+- **精度**　34 点在相同初始图像张量下，xGen 相对 Omni 平均 PSNR 为 19.61 dB、SSIM-Y 为 0.7845，末步预测余弦为 0.94852。参考图编辑单独重放以对齐初始张量，性能取各自原生运行。
+- **迁移收益**　另用三个场景的 [18 点 xGen 迁移前后对照](docs/H3-IMAGE-SP1-BENCHMARK.md#migration) 测得 4K 文生图从 50.947 秒降至 20.733 秒，双参考图从 67.975 秒降至 29.710 秒。
 
 <a id="xgen-architecture"></a>
 ## xGen 独立推理架构
@@ -154,6 +174,7 @@ python tools/collect_env.py
 | 八卡 CUDA Base 视频 | [Sage-FP8 全并行、tiles、BF16 AdaLN 表](docs/H3-CUDA.md) |
 | 八卡 910B3 Ref2VA 性能复现 | [独立 xGen 与 Omni + xGen](docs/H3-NPU-V073-HANDOFF.md) |
 | 其他 NPU Base 视频 | [VC、Ascend 融合、INT8、组件默认并行、tiles](docs/H3-NPU-DEFAULT.md) |
+| 单卡 NPU 图像 | [H3-Image 910B3 SP1 运行指南](docs/H3-IMAGE-SP1-NPU.md) · [速度、精度与长序列边界](docs/H3-IMAGE-SP1-BENCHMARK.md) |
 | 四卡 NPU 图像 | [H3-Image 六步、文本 TP4/W8A8 与图像专用优化](docs/H3-IMAGE.md#npu-profile) |
 
 ## H3 权重下载

@@ -11,7 +11,8 @@
 | 理解分层职责、组件归属和开发检查 | [架构](ARCHITECTURE.md) |
 | 配置环境、下载模型、准备 AdaLN 和 Refiner | [模型与资产](H3-MODELS.md) |
 | 文字、首尾帧、多媒体参考视频、5090/B3 配置与 2K | [视频生成](H3-VIDEO-QUICKSTART.md) |
-| 文生图和参考图编辑 | [H3-Image](H3-IMAGE.md) |
+| 文生图和参考图编辑 | [H3-Image 环境与四卡配置](H3-IMAGE.md) · [910B3 单卡运行](H3-IMAGE-SP1-NPU.md) |
+| 比较 H3-Image 的 1K、2K、4K 速度和精度 | [单卡 45 点与迁移前后对照](H3-IMAGE-SP1-BENCHMARK.md) · [分阶段 CSV](benchmarks/h3-image-v073-sp1.csv) |
 | CUDA 默认方案、依赖和精度回退 | [CUDA](H3-CUDA.md) |
 | NPU 默认方案、VC 与融合算子安装 | [NPU](H3-NPU-DEFAULT.md) |
 | 查 v0.7.2-temp NPU 910B3 优化交接、编译启动与全量性能显存表 | [v0.7.2-temp 优化交接](H3-NPU-V072-HANDOFF.md) |

@@ -4,6 +4,8 @@
 
 ## 先选目标
 
+第一次部署独立版请从[离线安装与制表](H3-VC-INSTALL.md)开始。标准六项输入可直接用 [B3 performance 入口](H3-NPU-BEST-CONFIG.md#run)完成预检、三次正式计时和成片校验。下文保留底层命令及多后端对照。当前默认是 `omni + int8`，12 月 13 日的独立版历史数据使用 `legacy + bf16`。
+
 | 目标 | 环境 | 启动入口 | 观察值 |
 |---|---|---|---|
 | 独立 xGen 五图最快配置 | 独立版 | `bash tools/h3_sp8/xgen.sh peak image5 3` | 同一个进程组预热 1 次，再测 3 次，取中位数与最低值 |
@@ -41,9 +43,11 @@ ffprobe -version
 从本轮离线复测包 `omni-xgen-h3-p01-sp8-20261213.zip` 的 `inputs/` 取素材，或把 `H3_INPUTS` 指向同一套输入。仓库仅提交[输入哈希](../tools/h3_sp8/inputs.sha256)。没有原始素材时可用自有 PNG 和提示词试运行，输入哈希不同就不能认定复现了表中数据。
 
 ```bash
-export H3_INPUTS="$PWD/inputs"
-manifest="$PWD/tools/h3_sp8/inputs.sha256"
-(cd "$H3_INPUTS" && sha256sum -c "$manifest")
+export H3_INPUTS="$PWD/../inputs"
+python tools/h3_sp8/cases.py --check-image5 "$H3_INPUTS"
+# 仅 video5 或 all 需要额外校验参考视频
+# manifest="$PWD/tools/h3_sp8/inputs.sha256"
+# (cd "$H3_INPUTS" && sha256sum -c "$manifest")
 ```
 
 | case | 输入顺序 | 输出 | 有效 / 补齐 token |
@@ -98,7 +102,7 @@ bash tools/build_vclaser_int8pv_override.sh --soc Ascend910B3 --out "$H3_VC_ATTN
 在新终端中重新导出以上模型和 OPP 变量。以下两个运行目录都必须是新路径。启动器不会覆盖原有结果。
 
 ```bash
-export H3_INPUTS="$PWD/inputs"
+export H3_INPUTS="$PWD/../inputs"
 export H3_RUN="$PWD/outputs/xgen-peak-$(date +%s)"
 bash tools/h3_sp8/xgen.sh peak image5 3
 python tools/h3_sp8/verify.py "$H3_RUN"

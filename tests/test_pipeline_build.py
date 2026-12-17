@@ -188,9 +188,24 @@ class PipelineBuildTests(unittest.TestCase):
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), namespace)
         with patch.dict(sys.modules, {"x_diffusers.adaptor.validation": config}):
             self.assertIs(namespace["load_pipe"](args), pipe)
-        self.assertEqual(events, ["register", "resolve", "validate", "attention", "image"])
+        self.assertEqual(events, ["resolve", "validate", "register", "attention", "image"])
         configure_attention.assert_called_once_with(args, "npu")
         load_image.assert_called_once_with(args, device=("npu", 0), world=4)
+        components.assert_not_called()
+        finish.assert_not_called()
+
+        # Reject invalid options before framework registration or model construction.
+        events.clear()
+        configure_attention.reset_mock()
+        load_image.reset_mock()
+        config.validate_h3_image_options = Mock(side_effect=ValueError("invalid image options"))
+        with patch.dict(sys.modules, {"x_diffusers.adaptor.validation": config}):
+            with self.assertRaisesRegex(ValueError, "invalid image options"):
+                namespace["load_pipe"](args)
+        config.validate_h3_image_options.assert_called_once_with(args, 4)
+        self.assertEqual(events, ["resolve"])
+        configure_attention.assert_not_called()
+        load_image.assert_not_called()
         components.assert_not_called()
         finish.assert_not_called()
 

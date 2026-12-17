@@ -4,6 +4,8 @@ xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令�
 
 [H3 视频八卡](#h3-results) · [H3-Image 单卡](#h3-image-sp1) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [独立启动](#h3-standalone) · [Omni + xGen](#h3-omni) · [Agent 复现交接](docs/H3-NPU-V073-HANDOFF.md) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
 
+**首次在 8 × 910B3 上部署**　[离线安装 VC 和八个融合库](docs/H3-VC-INSTALL.md) → [制表与启动](#h3-standalone) → [五图性能配置与验收](docs/H3-NPU-BEST-CONFIG.md)。标准输入单独交付，仓库只提供哈希。
+
 <a id="h3-results"></a>
 ## V0.7.3 · MiniMax-H3 八卡性能
 
@@ -46,7 +48,13 @@ xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令�
 | I2VA | 32.441 | 72.43 | 72.39 | 54.27% | 54.12% |
 | Ref2VA 单图 | 32.127 | 72.12 | 72.31 | 58.05% | 58.01% |
 
-### 最快已测配置 · 五图生成 5 秒视频
+### 910B3 推荐配置 · 五图生成 5 秒视频
+
+2026-12-17 在 8 × 910B3 64 GiB 上，从源码构建基础 VC、VcLaser v6 和八个融合库，使用[离线 performance 入口](#h3-standalone)。`omni + int8` 配置的三次正式耗时为 **42.935 / 42.908 / 42.929 秒，中位数 42.929 秒**。单卡最高分配 38.06 GiB。输入为标准雨夜五图，1344×768、124 帧、20 步，计生成与保存，不含预热。三条 MP4 均与[12 月 14 日独立版 r5-5](docs/benchmarks/h3-v073-rain-sp8.json)的文件哈希一致。[运行条件与验收](docs/H3-NPU-BEST-CONFIG.md#verify)
+
+### 历史 peak 成绩 · 五图生成 5 秒视频
+
+下表独立版使用 `legacy + bf16`。当前 910B3 推荐 `omni + int8`，具体启动命令和历史兼容方式见[五图配置](docs/H3-NPU-BEST-CONFIG.md)。两种设置可能生成不同内容。
 
 2026-12-13 从本分支源码重编 8 个独立版融合库，并用下面两套启动脚本在同一台机器上顺序验证。相同五张图、提示词和 seed，20 步，均在预热后计时。[查看原始数值和输出哈希](docs/benchmarks/h3-v073-sp8.json)。
 
@@ -114,20 +122,30 @@ Base Ref2VA，SP8，1344 × 768，24 fps，124 / 243 帧，Euler 20 步，seed 4
 
 NPU 上的 MiniMax-H3 Base **T2VA、I2VA（FL2VA）和 Ref2VA** 默认使用 `--h3_noise_mode omni`。每个视觉条件、目标视频和目标音频都从请求 seed 独立生成 CPU FP32 噪声。启用调度缓存后，`--h3_final_adaln int8` 默认用 W8A8 计算末层投影，结果以 BF16 保存，50 个 DiT 块仍读原表。
 
-使用旧表时，首次请求从同源权重补算末层。T2VA 和 I2VA 读取 `$H3_MODEL/transformer`，Ref2VA 读取 `$H3_MODEL/transformer_ref`。只部署剥离权重时，请提前[生成包含两种末层的表](docs/H3-MODELS.md#adaln-npu)。通用 CLI 可用 `--h3_noise_mode legacy --h3_final_adaln bf16` 回退，下方 Ref2VA 脚本可设置 `H3_NOISE_MODE=legacy H3_FINAL_ADALN=bf16`。
+使用旧表时，首次请求从同源权重补算末层。T2VA 和 I2VA 读取 `$H3_MODEL/transformer`，Ref2VA 读取 `$H3_MODEL/transformer_ref`。只部署剥离权重时，请提前[生成包含两种末层的表](docs/H3-MODELS.md#adaln-npu)。
 
-从仓库根目录执行。先按[交接文档](docs/H3-NPU-V073-HANDOFF.md#standalone)准备 CANN 9.1、PyTorch 2.10、VC-Attention、8 个融合库，以及同源的 Ref2VA 剥离权重和 21 点 AdaLN 表。`inputs/` 放 `prompt.txt` 与 `ref01.png` 至 `ref05.png`。每次运行指定新的输出目录。
+**首次安装和制表**　在已装匹配的 CANN 9.1、PyTorch 2.10、torch_npu、Diffusers 与 FFmpeg 的开发环境中，从新解压的 xGen 根目录执行。按[安装教程](docs/H3-VC-INSTALL.md)准备相邻的 VC 源码归档和完整 Base 权重，按实际位置修改 `H3_MODEL`。示例用已分配且空闲的 0 号卡。
 
 ```bash
-export H3_MODEL="$PWD/weights/base" H3_DIT="$PWD/model-cache/base-ref2va"
-export H3_ADALN="$PWD/model-cache/ref2va-21step.safetensors"
-export H3_VC_ATTN_OPT_DIR="$PWD/build/vclaser_int8pv_override_Ascend910B3"
-export H3_INPUTS="$PWD/inputs" H3_RUN="$PWD/outputs/xgen-peak-$(date +%s)"
-bash tools/h3_sp8/xgen.sh peak image5 3
-python tools/h3_sp8/verify.py "$H3_RUN"
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+npu-smi info
+ASCEND_RT_VISIBLE_DEVICES=0 bash tools/install_h3_npu.sh ../vc-attention.tar
+source build/h3-npu/env.sh
+export H3_MODEL="$PWD/../weights/base"
+ASCEND_RT_VISIBLE_DEVICES=0 bash tools/prepare_h3_cache.sh
+python tools/check_h3_npu.py --assets
 ```
 
-[启动脚本](tools/h3_sp8/xgen.sh)在同一进程组先预热一次，再测三次。固定 PHAA7、INT8、VcLaser v6、DiT 和编解码器常驻。`peak` 为五图纯图参考开启条件重叠。复现上表则补齐参考视频，换新 `H3_RUN`，执行 `bash tools/h3_sp8/xgen.sh matched all`。
+**标准五图 5 秒**　沿用上述终端，确认卡 0–7 已分配且空闲。`H3_INPUTS` 指向仓库外的 `prompt.txt`、`ref01.png` 至 `ref05.png` 所在目录。无需参考视频。
+
+```bash
+export H3_INPUTS="$PWD/../inputs"
+export H3_NOISE_MODE=omni H3_FINAL_ADALN=int8
+export HF_HUB_OFFLINE=1
+bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh performance
+```
+
+[B3 入口](example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)先校验六个输入哈希，然后调用 `peak image5 3`。同一进程组预热一次、正式测三次，自动核对 VC 命中和成片，打印输出目录、热态最低值和中位数。固定 PHAA7、INT8、VcLaser v6、常驻与条件重叠。自有输入、单次生成、历史样片复核和混合参考各有[对应命令](docs/H3-NPU-BEST-CONFIG.md)。
 
 <a id="h3-omni"></a>
 ## 启动 vLLM-Omni + xGen
@@ -156,7 +174,7 @@ python tools/h3_sp8/verify.py "$H3_RUN" --server-log outputs/omni-server.log
 
 ## 快速开始
 
-在已有匹配的 PyTorch、CUDA 或 CANN/torch_npu、FFmpeg 环境中，从仓库根目录执行：
+910B3 独立视频请直接使用[上方安装流程](#h3-standalone)。其他平台在已有匹配的 PyTorch、CUDA 或 CANN/torch_npu、FFmpeg 环境中，从仓库根目录执行以下命令。
 
 ```bash
 python -m pip install -e ./x_base --no-deps
@@ -172,7 +190,7 @@ python tools/collect_env.py
 | 用途 | 入口与配置 |
 |---|---|
 | 八卡 CUDA Base 视频 | [Sage-FP8 全并行、tiles、BF16 AdaLN 表](docs/H3-CUDA.md) |
-| 八卡 910B3 Ref2VA 性能复现 | [独立 xGen 与 Omni + xGen](docs/H3-NPU-V073-HANDOFF.md) |
+| 八卡 910B3 Ref2VA 性能复现 | [离线安装](docs/H3-VC-INSTALL.md) · [最佳配置与验收](docs/H3-NPU-BEST-CONFIG.md) · [独立 xGen 与 Omni 对照](docs/H3-NPU-V073-HANDOFF.md) |
 | 其他 NPU Base 视频 | [VC、Ascend 融合、INT8、组件默认并行、tiles](docs/H3-NPU-DEFAULT.md) |
 | 单卡 NPU 图像 | [H3-Image 910B3 SP1 运行指南](docs/H3-IMAGE-SP1-NPU.md) · [速度、精度与长序列边界](docs/H3-IMAGE-SP1-BENCHMARK.md) |
 | 四卡 NPU 图像 | [H3-Image 六步、文本 TP4/W8A8 与图像专用优化](docs/H3-IMAGE.md#npu-profile) |
@@ -183,13 +201,13 @@ python tools/collect_env.py
 
 ## 离线生成
 
-以下为通用单次生成示例，均使用八卡、768P、20 步 Ref2VA。910B3 热态性能复现使用上方[独立版入口](#h3-standalone)。完成资产准备后，修改脚本中的模型路径、参考素材和完整 prompt，再选择对应硬件执行。
+以下为通用单次生成示例，均使用八卡、768P、20 步 Ref2VA。910B3 热态性能复现使用上方[独立版入口](#h3-standalone)。CUDA 示例在脚本中设置素材。B3 用 `H3_INPUTS` 指向包含 `prompt.txt` 和 `refNN.png` 的自有目录，沿用上文模型路径和安装环境。
 
 ```bash
 # RTX 5090
 bash example/diffusers/scripts/infer_minimax_h3_ref2va_cuda5090.sh
 # NPU B3
-bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh
+bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh auto
 ```
 
 两份脚本及配套服务 JSON 是当前 5090/B3 的配置参考，参数对照见[推荐脚本](docs/H3-VIDEO-QUICKSTART.md#hardware-profiles)。`run_h3.sh` 保留为通用工作流启动器，旧单任务脚本保留为兼容示例。T2VA、首尾帧和 2K 的配套资产与命令见[视频指南](docs/H3-VIDEO-QUICKSTART.md)，图像入口见 [Image](docs/H3-IMAGE.md)。

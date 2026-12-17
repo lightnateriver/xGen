@@ -1,12 +1,13 @@
 """Verify a fresh, sequential run. Attach an isolated Omni server log for rank checks."""
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 from statistics import median
 import subprocess
 
-from cases import DIMENSIONS, FPS, FRAMES, sha256
+from cases import DIMENSIONS, FPS, FRAMES, reference_hashes, schedule, sha256
 
 EXPECTED = {
     "dit": 20, "sp8": 1000, "nz_blocks": 1000, "dit_nz_reuse": 200,
@@ -55,10 +56,40 @@ def check_video(path, row):
                     "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"], check=True)
 
 
+def check_image5(rows, inputs, log):
+    """Require matched inputs and the full independent xGen peak measurement window."""
+    if inputs.get("matches_reference") is not True or inputs.get("sha256") != reference_hashes("image5"):
+        raise ValueError("image5 input hashes differ from tools/h3_sp8/inputs.sha256")
+    if len(rows) != 4:
+        raise ValueError("Expected one warmup and three measured requests")
+    noise, final = rows[0].get("noise_mode"), rows[0].get("final_adaln")
+    if noise not in ("omni", "legacy") or final not in ("int8", "bf16"):
+        raise ValueError("Missing or invalid noise_mode / final_adaln")
+    for row, (case, name, warm) in zip(rows, schedule("image5", 3), strict=True):
+        if (row.get("case") != case or row.get("recipe") != "peak" or row.get("warmup") is not warm
+                or row.get("id") != name or row.get("mp4") != f"{name}.mp4" or row.get("frames") != FRAMES[case]
+                or row.get("noise_mode") != noise or row.get("final_adaln") != final):
+            raise ValueError(f"Unexpected image5 request or settings at {name}")
+        for key in ("seconds", "wall_seconds", "peak_allocated_gib"):
+            value = row.get(key)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"Invalid {key} at {name}")
+    for marker in (f"H3 ref2va noise mode={noise}", f"H3 final AdaLN mode={final}",
+                   "S_real=48957", "S_padded=49152", "enabled=expcast"):
+        if marker not in log:
+            raise ValueError(f"Missing image5 marker: {marker}")
+    if "fallback=sdpa" in log:
+        raise ValueError("Unexpected SDPA fallback, check the VC installation")
+    print(f"image5 peak: noise={noise} final_adaln={final} "
+          f"peak_allocated={max(r['peak_allocated_gib'] for r in rows[1:]):.2f} GiB")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--server-log", type=Path, help="performance profile, one sequential replay only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--server-log", type=Path, help="performance profile, one sequential replay only")
+    mode.add_argument("--image5-benchmark", action="store_true", help="require original image5 inputs and peak 1+3")
     args = parser.parse_args()
     rows = [json.loads(s) for s in (args.run / "metrics.jsonl").read_text().splitlines()]
     if args.server_log:
@@ -70,6 +101,8 @@ def main():
             if marker not in log:
                 raise ValueError(f"No standalone marker {marker!r}, inspect run.log and the OPP override")
         print("Standalone VcLaser markers present")
+        if args.image5_benchmark:
+            check_image5(rows, json.loads((args.run / "inputs.json").read_bytes()), log)
     groups = {}
     for row in rows:
         if row.get("warmup"):

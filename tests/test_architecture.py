@@ -18,6 +18,10 @@ class ArchitectureTests(unittest.TestCase):
                 expected = {"minimax_h3.py", "minimax_h3_image.py"}
                 if area == "pipeline":
                     expected.update({"h3_keep_steps.py", "h3_noise.py"})
+                elif area == "transformer":
+                    expected.add("minimax_h3_image_npu.py")
+                elif area == "vae":
+                    expected.add("h3_vae_vit.py")
                 self.assertEqual(names, expected)
                 self.assertEqual(list((framework / area / "h3").glob("*.py")), [])
 

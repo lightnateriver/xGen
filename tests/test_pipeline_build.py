@@ -188,7 +188,7 @@ class PipelineBuildTests(unittest.TestCase):
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), namespace)
         with patch.dict(sys.modules, {"x_diffusers.adaptor.validation": config}):
             self.assertIs(namespace["load_pipe"](args), pipe)
-        self.assertEqual(events, ["register", "resolve", "validate", "attention", "image"])
+        self.assertEqual(events, ["resolve", "validate", "register", "attention", "image"])
         configure_attention.assert_called_once_with(args, "npu")
         load_image.assert_called_once_with(args, device=("npu", 0), world=4)
         components.assert_not_called()

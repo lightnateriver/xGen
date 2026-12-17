@@ -200,6 +200,7 @@ class AttentionSelectionTests(unittest.TestCase):
 
 tree = ast.parse((ROOT/'x_diffusers/x_diffusers/framework/transformer/minimax_h3.py').read_text(encoding='utf-8'))
 scope = dict(torch=torch, F=torch.nn.functional, threading=threading, weakref=weakref, contextmanager=contextmanager,
+             os=SimpleNamespace(environ={}),
              logger=logging.getLogger('test.h3.fusions'), Diagnostics=runtime.Diagnostics, Kernels=runtime.Kernels,
              no_hooks=runtime.no_hooks, tensors_ok=runtime.tensors_ok, signature=signature, caps=caps,
              SwiGLU=SwiGLU, FeedForward=FeedForward, MiniMaxH3TransformerBlock=MiniMaxH3TransformerBlock,

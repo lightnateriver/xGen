@@ -374,15 +374,15 @@ def install_image_swiglu(transformer, backend):
         module.forward = MethodType(forward, module)
 
 
-def install_image_local_input(transformer):
+def install_image_local_input(transformer, *, fast_blocks=None):
     """Project only image rows owned by this SP rank; never materialize the full-width packed buffer."""
     import torch.distributed as dist
     from diffusers.models.modeling_utils import get_parameter_dtype
     from diffusers.models.modeling_outputs import Transformer2DModelOutput
     manager = transformer._xgen_image_parallel_manager
-    if manager is None:
+    if manager is None and fast_blocks is None:
         raise ValueError("Image local input requires sequence parallelism")
-    rank, world = dist.get_rank(manager.sp_group), dist.get_world_size(manager.sp_group)
+    rank, world = (dist.get_rank(manager.sp_group), dist.get_world_size(manager.sp_group)) if manager else (0, 1)
     cache = transformer._xgen_image_io_cache = {}
     transformer._xgen_image_local_input = True
 
@@ -390,16 +390,19 @@ def install_image_local_input(transformer):
                 position_ids, image_indices, text_indices, pdd_step_index, return_dict=True):
         length = position_ids.shape[0]
         local_length = (length + world - 1) // world
+        if fast_blocks is not None:
+            local_length = fast_blocks.local_length(length)
         start, end = rank * local_length, min((rank + 1) * local_length, length)
-        local_images = torch.nonzero((image_indices >= start) & (image_indices < end)).flatten()
-        local_text = torch.nonzero((text_indices >= start) & (text_indices < end)).flatten()
+        if world > 1:
+            local_images = torch.nonzero((image_indices >= start) & (image_indices < end)).flatten()
+            local_text = torch.nonzero((text_indices >= start) & (text_indices < end)).flatten()
         use_cache = hasattr(self, "_xgen_image_condition_cache")
         if use_cache and "text" in cache:
             text_embeds = cache["text"]
         else:
             text = self.context_embedder(encoder_hidden_states.to(get_parameter_dtype(self.context_embedder)))
             text = self.token_refiner(text)
-            text_embeds = text.index_select(1, local_text)
+            text_embeds = text.index_select(1, local_text) if world > 1 else text
             if use_cache:
                 cache["text"] = text_embeds
                 # The local refined rows replace the larger intermediate conditioning caches.
@@ -407,17 +410,25 @@ def install_image_local_input(transformer):
                     self._xgen_image_condition_cache.pop(name, None)
             del text
         packed = text_embeds.new_zeros((hidden_states.shape[0], local_length, text_embeds.shape[-1]))
-        if local_text.numel():
+        if world == 1:
+            packed.index_copy_(1, text_indices, text_embeds)
+            image_embeds = self.proj_in(hidden_states.to(get_parameter_dtype(self.proj_in)))
+            packed.index_copy_(1, image_indices, image_embeds.to(packed.dtype))
+            del image_embeds
+        elif local_text.numel():
             packed.index_copy_(1, text_indices.index_select(0, local_text) - start, text_embeds)
-        if local_images.numel():
+        if world > 1 and local_images.numel():
             image_embeds = self.proj_in(hidden_states.index_select(1, local_images).to(get_parameter_dtype(self.proj_in)))
             packed.index_copy_(1, image_indices.index_select(0, local_images) - start, image_embeds.to(packed.dtype))
             del image_embeds
         rotary_emb = self.rope(position_ids)
         temb = self.time_embedder(self.time_proj(timestep).to(get_parameter_dtype(self.time_embedder)))
         adaln_indices = timestep_indices * 3 + token_tags
-        for block in self.transformer_blocks:
-            packed = block(packed, temb, adaln_indices, rotary_emb)
+        if fast_blocks is not None:
+            packed = fast_blocks(self, packed, temb, adaln_indices, rotary_emb, pdd_step_index)
+        else:
+            for block in self.transformer_blocks:
+                packed = block(packed, temb, adaln_indices, rotary_emb)
         head = self.pdd_proj_out[pdd_step_index]
         output = head(self.norm_out(packed, temb, timestep_indices).to(get_parameter_dtype(head)))
         output = output.index_select(1, image_indices)
@@ -522,8 +533,8 @@ def enable_h3_image_sp(transformer, sp_size=1, tp_size=1):
     if getattr(transformer, "_xgen_image_sp", None) is not None:
         raise ValueError("H3 Image parallelism is already configured on this transformer")
     world = dist.get_world_size() if dist.is_initialized() else 1
-    if sp_size * tp_size != world or world not in (1, 2, 4):
-        raise ValueError("H3 Image supports SP1, SP2 and SP4")
+    if sp_size * tp_size != world or world not in (1, 2, 4, 8) or (world == 8 and sp_size != 8):
+        raise ValueError("H3 Image supports SP1, SP2, SP4 and SP8")
     if sp_size > 1 and transformer.config.num_attention_heads % sp_size:
         raise ValueError("H3 Image attention heads must be divisible by SP size")
     manager = (ParallelManager(1, 1, sp_size, register_tp_global=False)

@@ -49,7 +49,9 @@ extern "C" __global__ __aicore__ void vc_laser_quant_pv_runtime_cores_attention(
     float scale = tiling_data->scale;
     auto aicNum = y * f;
     // Runtime launch geometry must agree with the host-owned workspace geometry.
-    const bool tail_wave_enabled = b == 1 && (n >= 1 && n <= 7) && d == 128 && g == 1 &&
+    // SP8 consumes 1..7 heads. H3-Image SP1 passes all 56 in the same BNSD layout.
+    const bool supported_heads = (n >= 1 && n <= 7) || n == 56;
+    const bool tail_wave_enabled = b == 1 && supported_heads && d == 128 && g == 1 &&
         s1 > 0 && s1 % 256 == 0 && s2 >= 4096 && s2 % 256 == 0 && y > 0 && f > 0 &&
         get_block_num() == y * f && qkTriangle == 0 && sparseMode == 0 &&
         windowLen >= 0 && windowLen < 256;
@@ -65,7 +67,7 @@ extern "C" __global__ __aicore__ void vc_laser_quant_pv_runtime_cores_attention(
     bool int8_pv_7bit = false;
     int32_t int8_pv_window_len = windowLen;
     if (k_scale_gm != nullptr && external_final_norm && tiling_data->useExpCast &&
-        b == 1 && (n >= 1 && n <= 7) && g == 1 && s2 >= 1024) {
+        b == 1 && supported_heads && g == 1 && s2 >= 1024) {
         const uint32_t magic = reinterpret_cast<const __gm__ uint32_t *>(k_scale_gm)[1];
         const uint32_t tag = magic & 0xFFFFFF00u;
         if (tag == 0x49505600u || tag == 0x49505700u) {
@@ -118,7 +120,7 @@ extern "C" __global__ __aicore__ void vc_laser_quant_pv_runtime_cores_attention(
     op.SetExternalFinalNorm(external_final_norm);
     op.SetTailWave(tail_wave_enabled);
     // Vector-local mechanisms do not depend on whether the last wave can split.
-    op.SetH7Layout(b == 1 && (n >= 1 && n <= 7) && d == 128 && g == 1 &&
+    op.SetH7Layout(b == 1 && supported_heads && d == 128 && g == 1 &&
         s1 > 0 && s1 % 256 == 0 && s2 > 0 && s2 % 256 == 0 && y > 0 && f > 0 &&
         get_block_num() == y * f && qkTriangle == 0 && sparseMode == 0 && windowLen >= 0 && windowLen < 256);
     op.SetInt8Pv(int8_pv_sec_blocks, int8_pv_7bit);

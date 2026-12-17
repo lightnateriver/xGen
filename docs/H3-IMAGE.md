@@ -19,6 +19,13 @@ export PYTHONPATH="$PWD/x_base:$PWD/x_diffusers${PYTHONPATH:+:$PYTHONPATH}"
 
 本地目录包含 `modular_model_index.json`、`transformer_diffusers/`、`vae_diffusers/`、`text_encoder/`、`processor/`、`tokenizer/`、`scheduler/` 和 `pdd_config.json`，保留组件混合精度。
 
+<a id="sp1"></a>
+## NPU 单卡方案
+
+一张 910B3 64 GiB 可运行文生图和参考图编辑。按[单卡运行指南](H3-IMAGE-SP1-NPU.md)编译配套算子后，用 [SP1 脚本](../example/diffusers/scripts/run_h3_image_sp1.sh)选择 `before`、`decode` 或 `fast`。脚本固定 SP1、TP1、六步和种子 42，并按输出边长设置最小生成面积，1K 直接生成 1024×1024。图像与视频分别启动进程，各自配置注意力后端与 OPP 目录。
+
+`fast` 将 DiT 和文本编码器常驻设备，使用 56 头 VC v6 与 ViT 解码优化。参考图张数、比例、文本长度和目标分辨率共同决定 DiT 序列长度。单卡有效长度超过 32,768 时切换到 VC FP16，可能出现延迟增加或显存不足。选型可查[各输入规格的性能、精度和失败记录](H3-IMAGE-SP1-BENCHMARK.md)。
+
 <a id="npu-profile"></a>
 ## NPU 四卡方案
 
@@ -67,6 +74,8 @@ NPU 文本 W8A8 在 CLI 和 Python 加载入口默认开启；`--no-image_text_i
 | `--image_dit_tp` | 可选 DiT TP，和 SP 布局共同校验 |
 | `--image_resident`、`--image_int8` | DiT 常驻和 W8A8，分别控制 |
 | `--image_text_resident` | 显式文本常驻；文本 TP 配置已有自身驻留策略 |
+| `--image_npu_fusions` | 选择性 NZ、共享 QKV 量化、F2BC 和融合 SwiGLU，单卡 `fast` 配合 `--atten vc_v6` |
+| `--image_vae_vit_opt` | 图像解码使用 32 维 RoPE、FP16 线性层、NZ 和融合算子 |
 | `--image_adaln_table` | 当前 checkpoint 六步的图像调制表；不能使用视频表 |
 | `--image_condition_cache`、`--image_local_input` | 请求内固定条件复用及局部输入 |
 | `--image_refiner_sp`、`--image_vision_sp` | Token Refiner 和视觉塔并行 |

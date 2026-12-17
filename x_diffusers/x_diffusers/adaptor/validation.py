@@ -708,11 +708,27 @@ def resolve_image_text_options(args, backend):
 def validate_h3_image_options(args, world_size):
     dit_tp = getattr(args, "image_dit_tp", 1)
     if (
-        world_size not in (1, 2, 4)
+        world_size not in (1, 2, 4, 8)
+        or (world_size == 8 and args.sp != 8)
         or args.sp * dit_tp != world_size
         or (args.sp > 1 and dit_tp > 1)
     ):
-        raise ValueError("Use pure SP1/SP2/SP4 or pure DiT TP2/TP4")
+        raise ValueError("Use pure SP1/SP2/SP4/SP8 or pure DiT TP2/TP4")
+    fast = getattr(args, "image_npu_fusions", False)
+    backend = getattr(args, "atten", "none")
+    if backend == "vc_v6" and (not fast or args.sp not in (1, 8)):
+        raise ValueError("Image vc_v6 requires --image_npu_fusions and SP1 or SP8")
+    if fast:
+        if dit_tp != 1 or not getattr(args, "image_int8", False) or not getattr(args, "image_resident", False):
+            raise ValueError("Image NPU fusions require resident W8A8 DiT, without DiT TP")
+        if args.sp > 1 and not getattr(args, "image_local_input", False):
+            raise ValueError("Image NPU fusions with SP require --image_local_input")
+        if (getattr(args, "image_fused_qkv", False) or getattr(args, "image_fused_rope", False)
+                or getattr(args, "image_swiglu", "none") != "none" or backend == "laser"
+                or getattr(args, "image_laser_dense_tail", 0)):
+            raise ValueError("Image NPU fusions own QKV, RoPE, SwiGLU and dense attention selection")
+        if getattr(args, "image_ff_chunk", 0) < 0:
+            raise ValueError("Image FFN chunk must be non-negative")
     if args.text_encoder_tp not in (1, world_size):
         raise ValueError("text_encoder_tp must be 1 or the distributed world size")
     text_int8 = getattr(args, "image_text_int8", False)

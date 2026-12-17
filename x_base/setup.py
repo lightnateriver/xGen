@@ -32,6 +32,8 @@ setup(
             'operator/npu_fusion/*/build/*.so',
             'operator/npu_fusion/*.md',
             'operator/npu_fusion/cmake/*.cmake',
+            'operator/h3_block_executor/*.cpp',
+            'operator/h3_block_executor/*.md',
         ]
     },
     # 确保包数据被包含

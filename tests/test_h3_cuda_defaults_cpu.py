@@ -24,7 +24,7 @@ def mechanisms():
     path = ROOT / "x_diffusers/x_diffusers/framework/transformer/minimax_h3.py"
     names = {"_version", "request_rope_table", "_compute_rope", "h3_inference_context",
              "_h3_fusion_context", "_extended_dit_block", "_value_first_swiglu"}
-    scope = dict(torch=torch, contextmanager=contextmanager,
+    scope = dict(torch=torch, contextmanager=contextmanager, os=SimpleNamespace(environ={}),
                  _ROPE_TABLE=ContextVar("test_h3_rope", default=None), logger=logging.getLogger(__name__))
     nodes = [node for node in ast.parse(path.read_text(encoding="utf-8")).body
              if isinstance(node, ast.FunctionDef) and node.name in names]

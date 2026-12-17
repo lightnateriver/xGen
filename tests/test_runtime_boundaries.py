@@ -129,12 +129,16 @@ class ReferenceResizeDefaultTests(unittest.TestCase):
     def test_programmatic_requests_use_the_shared_default(self):
         for refiner in (False, True):
             parameters = {}
-            args = SimpleNamespace(task_type="ref2va", h3_refiner=refiner, reference_paths=["reference.png"])
-            with (patch.object(runtime, "load_h3_references", return_value=["loaded"]),
+            args = SimpleNamespace(model="MiniMax-H3", task_type="ref2va", h3_refiner=refiner,
+                                   reference_paths=["reference.png"])
+            device = SimpleNamespace(device_type=lambda: "npu")
+            with (patch.dict(sys.modules, {"x_base.device": device}),
+                  patch.object(runtime, "load_h3_references", return_value=["loaded"]),
                   patch.object(validation, "h3_reference_conditioning", return_value="video"),
                   patch.object(runtime, "select_h3_adaln")):
                 runtime.prepare_h3_media(object(), args, parameters)
             self.assertEqual(parameters.get("h3_reference_image_resize_mode"), None if refiner else "max")
+            self.assertEqual(parameters.get("h3_noise_mode"), None if refiner else "omni")
 
     def test_http_and_cli_share_contextual_defaults_and_preserve_deployment_overrides(self):
         from typing import Any, Dict, Optional

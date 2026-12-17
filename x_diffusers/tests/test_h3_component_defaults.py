@@ -499,11 +499,13 @@ class ComponentDefaultTests(unittest.TestCase):
             for backend in ("legacy", "partition", "tiles"):
                 with self.subTest(refiner=refiner, backend=backend, quant=quant):
                     video, audio = Mock(), Mock()
-                    vae = SimpleNamespace(decoder=Mock(), post_quant_conv=Mock())
+                    vae = SimpleNamespace(decoder=Mock(), post_quant_conv=Mock(),
+                                          encoder=Mock(), quant_conv=Mock())
                     audio_vae = SimpleNamespace(decode=Mock(), to=Mock())
                     video.side_effect = lambda vae, *a, **k: setattr(vae, "_h3_encoder_parallel_metrics", {})
                     audio.side_effect = lambda vae, *a, **k: setattr(vae, "_h3_parallel_metrics", {})
                     call = mechanism("vae/minimax_h3.py", "configure_vaes", install_video_encoder=video,
+                                     os=SimpleNamespace(environ={}),
                                      install_audio_parallel=audio, torch=SimpleNamespace(device=lambda value: value),
                                      wraps=lambda fn: lambda wrapped: wrapped, offload_audio=Mock())
                     options = H3ExecutionOptions(sp=8, world_size=8, matmul_quant=quant,
@@ -515,6 +517,9 @@ class ComponentDefaultTests(unittest.TestCase):
                     self.assertEqual(video.call_args.kwargs, {"stage_weights": not refiner})
                     self.assertEqual(audio.call_args.args[3:5], (True, "long"))
                     self.assertEqual(vae.decoder.to.call_count, int(not refiner and backend != "tiles"))
+                    self.assertEqual(vae.encoder.to.call_count, int(refiner))
+                    self.assertEqual(vae.quant_conv.to.call_count, int(refiner))
+                    self.assertEqual(audio_vae.to.call_count, int(refiner))
                     self.assertEqual(bool(getattr(audio_vae, "_h3_decode_staged", False)), not refiner)
 
     def test_vae_default_does_not_require_a_distributed_group_on_single_card(self):

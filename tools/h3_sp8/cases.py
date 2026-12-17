@@ -1,4 +1,5 @@
 """Frozen shape and reference order for the 910B3 Ref2VA comparison."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -29,16 +30,29 @@ def sources(folder, key):
     return images
 
 
-def prepare(folder, case, out):
+def reference_hashes(case):
+    manifest = Path(__file__).with_name("inputs.sha256")
+    expected = {line.split()[1]: line.split()[0] for line in manifest.read_text().splitlines()}
+    files = sources(Path("."), "video5" if case == "all" else case)
+    return {name: expected[name] for name in ["prompt.txt", *(p.name for p in files)]}
+
+
+def check_inputs(folder, case, *, require_match=False):
     prompt = (folder / "prompt.txt").read_text(encoding="utf-8").strip()
     if not prompt:
         raise ValueError("Provide a non-empty prompt.txt")
-    files = sources(folder, "video5" if case == "all" else case)
-    inputs = {p.name: sha256(p) for p in [folder / "prompt.txt", *files]}
+    expected = reference_hashes(case)
+    inputs = {name: sha256(folder / name) for name in expected}
+    different = [name for name in expected if inputs[name] != expected[name]]
+    if require_match and different:
+        raise ValueError(f"Benchmark SHA256 mismatch: {', '.join(different)}. "
+                         "Check prompt LF endings and reference order. For custom inputs use tools/h3_sp8/xgen.sh.")
+    return prompt, inputs, not different
+
+
+def prepare(folder, case, out):
+    prompt, inputs, match = check_inputs(folder, case)
     out.mkdir(exist_ok=True, parents=True)
-    expected = {line.split()[1]: line.split()[0] for line in
-                Path(__file__).with_name("inputs.sha256").read_text().splitlines()}
-    match = all(expected.get(k) == v for k, v in inputs.items())
     print(f"Same assets as published comparison: {match}", flush=True)
     with (out / "inputs.json").open("x", encoding="utf-8") as f:
         json.dump({"sha256": inputs, "matches_reference": match}, f, indent=2)
@@ -54,3 +68,14 @@ def record(folder, filename, **values):
     with (folder / "metrics.jsonl").open("a", encoding="utf-8") as f:
         print(line, file=f)
     print(line, flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Check just the six published image5 inputs before launching SP8.")
+    parser.add_argument("--check-image5", type=Path, required=True, metavar="DIR")
+    args = parser.parse_args()
+    try:
+        check_inputs(args.check_image5, "image5", require_match=True)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print("IMAGE5_INPUTS_OK (prompt + 5 images)")

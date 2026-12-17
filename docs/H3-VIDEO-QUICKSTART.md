@@ -29,7 +29,9 @@ mkdir -p outputs
 <a id="hardware-profiles"></a>
 ## 当前推荐脚本：RTX 5090 与 NPU B3
 
-以下方案以八卡、1344×768、24fps、20 次实际 Base DiT、seed42 和 `max` 参考图预处理为基线。离线脚本内展开全部启动参数，可直接修改模型路径、prompt 和素材；JSON 用于 HTTP 服务，维护启动策略与默认分辨率，prompt、参考素材、时长和 seed 由请求提供。
+910B3 新机先完成[基础 VC、v6 与八库安装](H3-VC-INSTALL.md)。下面的 B3 参数对应 `auto` 单次生成。`H3_INPUTS` 指向仓库外的提示词和参考图目录，也可传入 CLI 参数。五图 5 秒热态计时使用[独立的 performance 入口](H3-NPU-BEST-CONFIG.md#run)。
+
+以下方案以八卡、1344×768、24fps、20 次实际 Base DiT、seed42 和 `max` 参考图预处理为基线。离线脚本使用本地模型和素材。JSON 用于 HTTP 服务，维护启动策略与默认分辨率，prompt、参考素材、时长和 seed 由请求提供。
 
 | 目标硬件 | 离线启动脚本 | 服务 JSON |
 |---|---|---|
@@ -95,10 +97,11 @@ bash example/diffusers/scripts/run_h3.sh npu r2va 15 768p inputs/ref01.png
 
 通用启动器在 NPU Ref2VA 下选择 PHAA7 / auto，T2VA 与首尾帧仍为 PHAA2 / resident。覆盖 `MATMUL_QUANT` 等标定配方参数时，须同时追加手动 `--h3_dit_residency resident/conditioning/reference`，其他 VAE 后端同理。
 
-NPU B3 的完整展开入口为 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)，对应配置及与 5090 的区别见[两套硬件方案](#hardware-profiles)。修改其中的本地资产路径、参考素材与 prompt 后运行：
+NPU B3 入口为 [`infer_minimax_h3_ref2va_npu_b3.sh`](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)。加载安装环境、准备模型和配套缓存后，设置输入目录。目录中应有 `prompt.txt` 和按顺序编号的 `refNN.png`。
 
 ```bash
-bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh
+export H3_INPUTS=/path/to/my-inputs
+bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh auto
 ```
 
 <a id="references"></a>

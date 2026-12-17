@@ -1,12 +1,64 @@
 #!/usr/bin/env bash
 # MiniMax-H3 Ref2VA：8 卡 NPU B3，64G/卡，768P，Base 20 步。
-# PHAA7 + auto：小输入常驻；大输入在参考编码阶段暂存 DiT 到 CPU。
-# 阈值来自 B1 64GiB 标定；B3 容量/时延需在目标设备验收。
-# 配套服务配置：example/diffusers/configs/h3_npu_b3_ref2va.example.json。
-# 相对路径均以仓库根目录为基准；按实际部署修改模型路径、参考素材和 prompt。
+# performance 使用独立版 peak。无参数或 auto 保留单次推理与通用 CLI 覆盖。
+# 安装和参数见 docs/H3-VC-INSTALL.md 与 docs/H3-NPU-BEST-CONFIG.md。
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
 cd "$root"
+
+usage() {
+    echo "Usage: bash $0 performance | auto [inference options...]"
+    echo "  performance   peak image5, one warmup + three measurements (requires H3_INPUTS)"
+    echo "  auto          single request, automatic DiT residency (default)"
+}
+case "${1:-auto}" in
+    -h|--help) usage; exit 0 ;;
+    performance) [[ $# == 1 ]] || { usage >&2; exit 2; } ;;
+    auto|--*) ;;
+    *) usage >&2; exit 2 ;;
+esac
+export H3_MODEL="${H3_MODEL:-$root/weights/base}"
+export H3_DIT="${H3_DIT:-$root/model-cache/base-ref2va}"
+export H3_ADALN="${H3_ADALN:-$root/model-cache/ref2va-21step.safetensors}"
+export H3_NOISE_MODE="${H3_NOISE_MODE:-omni}" H3_FINAL_ADALN="${H3_FINAL_ADALN:-int8}"
+if [[ "${1:-}" == performance ]]; then
+    : "${H3_INPUTS:?Set H3_INPUTS to the directory containing prompt.txt and ref01.png through ref05.png}"
+    export H3_RUN="${H3_RUN:-$root/outputs/b3-peak-$(date +%Y%m%d-%H%M%S)-$$}"
+    echo "H3_RUN=$H3_RUN"
+    python tools/h3_sp8/cases.py --check-image5 "$H3_INPUTS"
+    bash tools/h3_sp8/xgen.sh peak image5 3
+    exec python tools/h3_sp8/verify.py "$H3_RUN" --image5-benchmark
+fi
+if [[ "${1:-}" == auto ]]; then shift; fi
+if [[ -n "${ASCEND_RT_VISIBLE_DEVICES:-}" && "$ASCEND_RT_VISIBLE_DEVICES" != 0,1,2,3,4,5,6,7 ]]; then
+    echo "This B3 example requires assigned devices 0,1,2,3,4,5,6,7" >&2
+    exit 2
+fi
+if [[ -n "${H3_VC_ATTN_OPT_DIR:-}" ]]; then
+    source "$root/tools/h3_sp8/vc_env.sh"
+else
+    echo "auto: using base VC settings. For v6, source build/h3-npu/env.sh first." >&2
+fi
+# Keep prompts and media outside the source tree. Explicit CLI arguments take precedence.
+folder="${H3_INPUTS:-$root/inputs}"
+input_args=()
+use_prompt_file=true
+use_image_files=true
+for option in "$@"; do
+    case "$option" in
+        --prompt|--prompt=*) use_prompt_file=false ;;
+        --reference_paths|--reference_paths=*) use_image_files=false ;;
+    esac
+done
+if "$use_prompt_file"; then
+    [[ -s "$folder/prompt.txt" ]] || { echo "Set H3_INPUTS or pass --prompt. Missing $folder/prompt.txt" >&2; exit 1; }
+    input_args+=(--prompt "$(<"$folder/prompt.txt")")
+fi
+if "$use_image_files"; then
+    refs=("$folder"/ref[0-9][0-9].png)
+    [[ -s "${refs[0]}" ]] || { echo "Expected ref01.png etc. in $folder or pass --reference_paths" >&2; exit 1; }
+    input_args+=(--reference_paths "${refs[@]}")
+fi
 
 # 1. 设备、进程与 CPU 线程
 export XGEN_DEVICE=npu
@@ -45,15 +97,16 @@ mkdir -p outputs
 # 视频 VAE：tiles 复用 pipe.vae；vae_matmul_quant=none 不影响 DiT INT8。
 # 可选 VAE 覆盖：在调用脚本时追加 --h3_vae_model_path /path/to/diffusers-vae。
 # "$@" 接收额外 CLI 参数；同名普通参数以最后传入的值为准。
-torchrun --nproc_per_node="$N_NPUS" --master_addr "$MASTER_ADDR" --master_port "$MASTER_PORT" \
+python -m torch.distributed.run --nproc_per_node="$N_NPUS" --master_addr "$MASTER_ADDR" --master_port "$MASTER_PORT" \
          --max_restarts=0 example/diffusers/infer.py \
          --model MiniMax-H3 \
          --task_type ref2va \
-         --pretrained_model_name_or_path weights/base \
-         --transformer_path model-cache/base-ref2va \
-         --adaln_cache_file model-cache/ref2va-21step.safetensors \
-         --prompt $'integrated_multimodal_description: [Shot 1] Cinematic, medium wide shot, low angle, the camera slowly pushes in on a desolate, powdery gray lunar surface. The landscape is bathed in harsh, directional bright white sunlight from the upper right, casting elongated, pitch-black shadows toward the lower left. In the background, the profound, empty darkness of space stretches endlessly, punctuated by sharp, distant starlight. Resting heavily in a shallow impact crater in the center midground is a massive, human-sized egg with a rigid, pale-gray, stone-like shell covered in deep, jagged fissures. A thick, white, heavily insulated space-glove suddenly punches outward from the inside, shattering a large section of the shell. Sharp chunks of the rigid exterior burst outward, drifting slowly outward in the low gravity. An astronaut wearing an ultra-realistic, bulky white extravehicular spacesuit, detailed with metallic silver joint rings, ribbed life-support hoses, and a gleaming, fully opaque gold-tinted visor, forces their helmeted head and broad shoulders up through the jagged opening. The astronaut lifts their heavy helmet, tilting the reflective gold visor slightly to the right to survey the desolate horizon, as a few remaining pieces of the broken shell slowly tumble down the curved side of the egg onto the dusty ground.\noverall_soundscape: A deep, resonant low-frequency ambient rumble dominates the background, suddenly pierced by a loud, echoing crack and a heavy, pronounced crunch as the thick shell fractures. A distinct, muffled thud sounds as the heavy spacesuit glove impacts the rigid exterior, followed immediately by a sharp, pressurized hiss of escaping air and the faint, dry clatter of jagged shell fragments slowly striking the powdery lunar regolith.\nnon_diegetic_music: Symphonic score at a slow tempo, featuring a deep, sustained low-frequency synthesizer drone underneath a dense, rising orchestral string section that gradually increases in volume, harmonic complexity, and dynamic intensity, containing no percussive beats.' \
-         --reference_paths inputs/ref01.png \
+         --pretrained_model_name_or_path "$H3_MODEL" \
+         --transformer_path "$H3_DIT" \
+         --adaln_cache_file "$H3_ADALN" \
+         --h3_noise_mode "$H3_NOISE_MODE" \
+         --h3_final_adaln "$H3_FINAL_ADALN" \
+         "${input_args[@]}" \
          --h3_reference_image_resize_mode max \
          --save_path "outputs/${TASK_NAME}.mp4" \
          --width 1344 \

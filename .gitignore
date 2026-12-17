@@ -9,6 +9,9 @@ build/
 dist/
 
 # Local deployment assets and credentials
+/inputs/
+/h3-image5-inputs*.tar.gz
+/vc-attention.tar
 .env
 .env.*
 !.env.example

@@ -25,6 +25,14 @@ _B3_DEFAULTS = {
 _ORIGINAL = (2, 3, 2)
 
 
+def _vq_stream(npu, device, b3, policy):
+    if policy == "off":
+        return None
+    if not b3 or policy not in ("pack", "unpack"):
+        raise ValueError("VQ overlap requires B3 and a pack or unpack policy")
+    return npu.Stream(device=device)
+
+
 def _check_config(b3):
     if b3:
         for name, value in {**_B3, **_B3_DEFAULTS}.items():
@@ -90,7 +98,7 @@ class H3StackPlan:
     """One frozen transformer, one SP group and one ordered inference stream."""
 
     def __init__(self, model, native, *, gemm_mask=0, late_heads=_ORIGINAL,
-                 leading_heads=4, fuse_norm1=False):
+                 leading_heads=4, fuse_norm1=False, vq_overlap="off"):
         import torch
         import torch_npu
         from x_base.operator.matmul import WeightQuantLinearModule
@@ -132,6 +140,7 @@ class H3StackPlan:
             raise ValueError("Unsupported head partition")
         if gemm_mask not in (0, 1, 4, 5, 14, 15):
             raise ValueError("Unsupported GEMM selection")
+        self._vq_stream = _vq_stream(torch.npu, device, self._b3, vq_overlap)
 
         def bind(heads):
             buffers, magic = [], []
@@ -153,6 +162,9 @@ class H3StackPlan:
                 layer.configure(2 if self._b3 else 1, blocks, buffers, magic)
                 if self._b3:
                     layer.select_gemm(gemm_mask)
+                    if self._vq_stream is not None:
+                        layer.select_vq_stream(self._vq_stream.stream_id, self._vq_stream.device_index,
+                                               vq_overlap == "unpack")
                 else:
                     layer.select_phaa(leading_heads, fuse_norm1)
                 layers.append(layer)

@@ -6,7 +6,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def load_stack():
@@ -19,6 +19,60 @@ def load_stack():
 
 
 stack = load_stack()
+
+
+class TestVQOverlap(unittest.TestCase):
+    def test_off_does_not_allocate_and_unsupported_policies_fail(self):
+        npu = SimpleNamespace(Stream=Mock())
+        for b3 in (True, False):
+            self.assertIsNone(stack._vq_stream(npu, 0, b3, "off"))
+        for b3, policy in ((False, "pack"), (False, "unpack"), (True, "unknown")):
+            with self.assertRaisesRegex(ValueError, "VQ overlap"):
+                stack._vq_stream(npu, 0, b3, policy)
+        npu.Stream.assert_not_called()
+
+    def test_one_stream_per_plan_for_both_head_partitions(self):
+        device = object()
+        stream = SimpleNamespace(stream_id=17, device_index=3)
+        npu = SimpleNamespace(current_stream=object, get_device_name=lambda d: "Ascend910B3",
+                              Stream=Mock(return_value=stream))
+        attn = SimpleNamespace(to_q=SimpleNamespace(weight=SimpleNamespace(device=device)),
+                               processor=object(), parallel_manager=SimpleNamespace(sp_size=8),
+                               norm_q=SimpleNamespace(eps=1e-6), norm_k=SimpleNamespace(eps=1e-6))
+        block = SimpleNamespace(attn=attn, modules=lambda: [])
+        model = SimpleNamespace(transformer_blocks=[block] * 50, _adaln_cache=object())
+        modules = {
+            "torch": SimpleNamespace(npu=npu),
+            "torch_npu": SimpleNamespace(),
+            "x_base.operator.matmul": SimpleNamespace(WeightQuantLinearModule=object),
+            "x_base.operator.npu_fusion": SimpleNamespace(
+                capabilities=SimpleNamespace(get_vector_blocks=lambda d: 40)),
+            "x_base.operator.vc_attention": SimpleNamespace(is_vc_int8pv_ready=lambda: True),
+        }
+        for policy in ("off", "pack", "unpack"):
+            layers = []
+
+            def prepare(*args, **kwargs):
+                layers.append(Mock())
+                return layers[-1]
+
+            npu.Stream.reset_mock()
+            with (self.subTest(policy=policy), patch.dict(sys.modules, modules),
+                  patch.dict(os.environ, stack._B3, clear=True), patch.object(stack, "_binding", return_value=()),
+                  patch.object(stack, "_b3_buffers", return_value=([], [], (8 * 4864, 37929))),
+                  patch.object(stack, "prepare_block", prepare)):
+                plan = stack.H3StackPlan(model, SimpleNamespace(forward_stack=object()),
+                                         late_heads=(3, 3, 1), vq_overlap=policy)
+                self.assertEqual(len(layers), 100)
+                if policy == "off":
+                    npu.Stream.assert_not_called()
+                    for layer in layers:
+                        layer.select_vq_stream.assert_not_called()
+                else:
+                    npu.Stream.assert_called_once_with(device=device)
+                    self.assertIs(plan._vq_stream, stream)
+                    for layer in layers:
+                        layer.select_vq_stream.assert_called_once_with(17, 3, policy == "unpack")
 
 
 class TestStackPlan(unittest.TestCase):

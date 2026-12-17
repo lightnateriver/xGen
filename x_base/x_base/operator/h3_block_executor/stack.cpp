@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <cmath>
 
@@ -66,6 +67,8 @@ class H3BlockExecutor {
     std::array<int64_t,4> fast_counts_{};
     std::unordered_map<std::string,std::unique_ptr<NativeOp>> operators_;
     std::vector<Tensor> pool_, magic_;
+    std::optional<c10_npu::NPUStream> vq_stream_;
+    bool unpack_on_vq_ = false;
     NativeOp& op(const char* name) {
         auto& p=operators_[name];if(!p)p=std::make_unique<NativeOp>(name);return *p;
     }
@@ -202,12 +205,54 @@ class H3BlockExecutor {
         for(const auto& t:pool_)c10_npu::NPUCachingAllocator::recordStream(t.storage().data_ptr(),c10_npu::getCurrentNPUStream(t.device().index()));
         TORCH_CHECK(pool_[0].sizes()==at::IntArrayRef({8,7,sq,128}) && pool_[1].size(2)==ext,"Pool geometry mismatch");
         auto c=cos.contiguous(),s=sin.contiguous();
+        const bool i8=step>=1 && step<=999, p7=i8 && step>=3;
+        const int64_t kv=((real+4095)/4096)*4096;
+        TORCH_CHECK(!i8 || (kv>=4096 && kv<=262144 && padded%256==0),"INT8 PV admission mismatch");
+        std::vector<int64_t> sp(8,sq);
+        std::vector<c10::IValue> packed;
+        auto unpack_vq = [&] {
+            if(i8)packed=op("h3_quanta2a_ops::post_a2a_unpack_vq_int8v5_uneven").pos({pool_[1],pool_[0],int64_t(7),sp,real,int64_t(p7?132:32),vector_blocks_});
+            else if(sq%1024==0)packed=op("h3_quanta2a_ops::post_a2a_unpack_vq_pack").pos({pool_[1],pool_[0],sq,vector_blocks_});
+            else packed=op("h3_quanta2a_ops::post_a2a_unpack_vq_pack_uneven").pos({pool_[1],pool_[0],int64_t(7),sp,vector_blocks_});
+        };
+        const auto compute = c10_npu::getCurrentNPUStream(qin.device().index());
+        c10_npu::NPUEvent v_ready, q_ready, vq_done;
+        Tensor vs;
+        std::vector<c10::IValue> qr;
+        c10::intrusive_ptr<c10d::Work> wv, wq;
         auto v=project(2,qin,scale,1,sq).reshape({1,sq,56,128}).contiguous();
-        auto vs=op("h3_quanta2a_ops::v_pack_bhsd").pos({v,valid,vector_blocks_})[0].toTensor();
-        auto wv=asynchronous(pool_[0],vs);
+        auto send_v = [&] {
+            vs=op("h3_quanta2a_ops::v_pack_bhsd").pos({v,valid,vector_blocks_})[0].toTensor();
+            wv=asynchronous(pool_[0],vs);
+        };
+        // The side stream sees V before Q projection, and Q before K projection.
+        // Keep every collective on the original group in V, Q, K0..2, O0..2 order.
+        if (vq_stream_) {
+            TORCH_CHECK(vq_stream_->unwrap()!=compute.unwrap(), "VQ stream must differ from compute");
+            v_ready.record(compute);
+            c10::StreamGuard guard(vq_stream_->unwrap());
+            v_ready.block(*vq_stream_);
+            for (const Tensor& t : {v, pool_[0], pool_[1]})
+                c10_npu::NPUCachingAllocator::recordStream(t.storage().data_ptr(), *vq_stream_);
+            send_v();
+        } else send_v();
         auto q=project(0,qin,scale,1,sq).reshape({1,sq,56,128}).contiguous();
-        auto qr=op("h3_quanta2a_ops::qk_single_v2").pos({q,norms_[2],c,s,valid,eps_[2],int64_t(5),vector_blocks_});
-        auto wq=asynchronous(pool_[1],qr[0].toTensor().view({8,7,ext,128}));
+        auto send_q = [&] {
+            qr=op("h3_quanta2a_ops::qk_single_v2").pos({q,norms_[2],c,s,valid,eps_[2],int64_t(5),vector_blocks_});
+            wq=asynchronous(pool_[1],qr[0].toTensor().view({8,7,ext,128}));
+        };
+        if (vq_stream_) {
+            q_ready.record(compute);
+            c10::StreamGuard guard(vq_stream_->unwrap());
+            q_ready.block(*vq_stream_);
+            for (const Tensor& t : {q, c, s, norms_[2]})
+                c10_npu::NPUCachingAllocator::recordStream(t.storage().data_ptr(), *vq_stream_);
+            send_q();
+            wv->wait();
+            wq->wait();
+            if (unpack_on_vq_) unpack_vq();
+            vq_done.record(*vq_stream_);
+        } else send_q();
         auto k=project(1,qin,scale,1,sq).reshape({1,sq,56,128}).contiguous();
         const std::array<int64_t,3> chunks{pool_[2].size(1),pool_[3].size(1),pool_[4].size(1)};
         TORCH_CHECK(chunks[0]+chunks[1]+chunks[2]==7, "Invalid head split");
@@ -218,15 +263,15 @@ class H3BlockExecutor {
             auto kr=op("h3_quanta2a_ops::qk_single_v2_head_slice").pos({k,norms_[3],c,s,int64_t(8),off,chunks[i],valid,eps_[2],int64_t(5),vector_blocks_});
             sends[i]=kr[0].toTensor();wk[i]=asynchronous(pool_[2+i],sends[i]);off+=chunks[i];
         }
-        wv->wait();wq->wait();
-        const bool i8=step>=1 && step<=999, p7=i8 && step>=3;
-        const int64_t kv=((real+4095)/4096)*4096;
-        TORCH_CHECK(!i8 || (kv>=4096 && kv<=262144 && padded%256==0),"INT8 PV admission mismatch");
-        std::vector<int64_t> sp(8,sq);
-        std::vector<c10::IValue> packed;
-        if(i8)packed=op("h3_quanta2a_ops::post_a2a_unpack_vq_int8v5_uneven").pos({pool_[1],pool_[0],int64_t(7),sp,real,int64_t(p7?132:32),vector_blocks_});
-        else if(sq%1024==0)packed=op("h3_quanta2a_ops::post_a2a_unpack_vq_pack").pos({pool_[1],pool_[0],sq,vector_blocks_});
-        else packed=op("h3_quanta2a_ops::post_a2a_unpack_vq_pack_uneven").pos({pool_[1],pool_[0],int64_t(7),sp,vector_blocks_});
+        if (vq_stream_) {
+            vq_done.block(compute);
+            for (const auto& value : packed)
+                c10_npu::NPUCachingAllocator::recordStream(value.toTensor().storage().data_ptr(),compute);
+        } else {
+            wv->wait();
+            wq->wait();
+        }
+        if (!unpack_on_vq_) unpack_vq();
         auto qi=packed[0].toTensor(),vh=packed[1].toTensor(),qs=packed[2].toTensor();
         std::array<c10::intrusive_ptr<c10d::Work>,3> wo;
         std::array<Tensor,3> os;
@@ -302,6 +347,12 @@ public:
     void select_gemm(int64_t mask) {
         TORCH_CHECK(mode_==2 && mask>=0 && mask<=15 && calls_==0, "Configure GEMM once, before running");
         gemm_mask_=mask;
+    }
+    void select_vq_stream(int64_t id, int64_t device, bool unpack) {
+        TORCH_CHECK(mode_==2 && calls_==0 && !vq_stream_ && device==comm_.device_index(),
+                    "VQ overlap requires an unused B3 layer and its own device");
+        vq_stream_ = c10_npu::NPUStream::unpack3(id, device, c10::DeviceType::PrivateUse1);
+        unpack_on_vq_=unpack;
     }
     void select_phaa(int64_t leading_heads, bool fuse_norm1) {
         TORCH_CHECK(mode_==1 && calls_==0 && leading_heads>=4 && leading_heads<=6,
@@ -423,6 +474,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
              std::vector<Tensor>,std::vector<double>,c10::intrusive_ptr<c10d::ProcessGroup>,int64_t,int64_t>())
         .def("configure",&H3BlockExecutor::configure)
         .def("select_gemm",&H3BlockExecutor::select_gemm)
+        .def("select_vq_stream",&H3BlockExecutor::select_vq_stream)
         .def("select_phaa",&H3BlockExecutor::select_phaa)
         .def_property_readonly("fast_counts",&H3BlockExecutor::fast_counts)
         .def_property_readonly("calls",&H3BlockExecutor::calls);

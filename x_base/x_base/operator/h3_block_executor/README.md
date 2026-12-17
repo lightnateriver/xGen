@@ -1,6 +1,10 @@
 # Experimental H3 block executor
 
-Opt-in host C++ executor for one complete MiniMax-H3 transformer block. It reuses
+For resident SP8 inference, start with the [50-layer stack](#resident-sp8-stack-exp-347).
+Python remains the default. The [V0.7.3 benchmark](#v073-benchmark-on-910b3)
+compares the original Python path with both C++ stream configurations.
+
+The initial prototype runs one complete MiniMax-H3 transformer block. It reuses
 the installed NPU dynamic quantization/INT8 GEMM, `npu_rms_norm`, partial RoPE operations,
 VC ExpCast full-chain attention and HCCL. It adds no new device kernel and changes
 no default pipeline.
@@ -92,13 +96,13 @@ whole-model samples have small, mixed latency changes; this does not establish
 a stable speedup. That experiment substituted only block0. The 910C follow-up
 was paused by the user.
 
-The actual platform variants, matching libraries, adapters, and all raw evidence
-are frozen separately in the workspace [EXP-341 report](../../../../../artifacts/h3-cpp-sixcase-20261212-exp341/REPORT.md).
+EXP-341 measured individual blocks. Its platform-specific adapters and libraries
+are external to this repository.
 
 ## Resident SP8 stack (EXP-347)
 
-The optional stack build targets the hardware-aware v0.7.2-temp runtime at
-`cbdea3c82bdd55533cc1ce7c14e3e08389cb1da9`. Build it separately on each host,
+The original SP8 trials used v0.7.2-temp at commit cbdea3c. The B3 rerun
+used V0.7.3 at commit 6c8d1d1. Build the stack separately on each host,
 with the same torch, torch_npu, CANN and device libraries used for inference.
 The original block and stack builds share an extension name. Use one build per
 process and separate output directories.
@@ -147,6 +151,58 @@ The B1 path starts V exchange before Q/K and retires communication per layer.
 The B3 path retains residual fusion across layers. It uses the original
 first three steps and optionally changes the P7 head partition from step four.
 The four GEMM mask bits select QKV, output, FFN up and FFN down in that order.
-Any new partition or GEMM selection needs an exact check on all ranks. See
-the workspace [EXP-347 record](../../../../../op/experiments/EXP-347.md)
-for actual coverage, failed variants and tested parameters.
+Check each new partition and GEMM selection for exact outputs on all ranks.
+For example, the 3/3/1 partition failed the byte comparison for five-image
+Ref2VA in EXP-347. Use the tested settings below for that input.
+
+### Optional V/Q packing stream on 910B3
+
+Build the stack extension and install its matching Python wrapper together.
+Pass `vq_overlap` to `H3StackPlan` at preparation time on **every rank**.
+Keep the model, head partition, GEMM selection and SP group fixed while
+comparing modes. The default is `"off"`.
+
+| Mode | Work on the extra NPU stream | Work on the caller stream |
+| --- | --- | --- |
+| `"off"` | None | Submit all packing and collective calls |
+| `"pack"` | Pack V and Q and enqueue their exchanges | Project V/Q/K, launch K transfers, unpack V/Q and run attention |
+| `"unpack"` | Also unpack received V/Q into the attention layout | Project V/Q/K, launch K transfers and run attention |
+
+One stream is shared by the early and late layer groups in a plan. Each
+projection publishes its output with an event. The side stream waits on V
+before packing V and on Q before applying the Q norm, RoPE and quantization.
+The caller waits for the side stream after submitting the three K chunks.
+The process group, collective order (V, Q, K0–2, O0–2), precision and
+communication sizes stay unchanged. The HCCL backend manages its own
+transport streams. This option changes where dependent work is submitted.
+
+Use one input geometry per process. Prime the pipeline before binding a
+plan. Warm each mode separately and compare the full 20-step trajectory
+against Python before measuring. A passing trial at one step does not
+establish safety for a different model, sequence length or head split.
+Measure peak reserved memory and allocator retries alongside latency.
+The extra stream is unsupported on the B1 path.
+
+### V0.7.3 benchmark on 910B3
+
+The same eight devices ran Python and both C++ configurations with PHAA7,
+text TP8, BF16 activations, 300 INT8 NZ29 projections and VC attention.
+Both C++ paths used `gemm_mask=15` and 2/3/2 heads for steps 1–3.
+The table reports median DiT seconds across four interleaved rounds after
+warmup. Each request uses the slowest rank's elapsed time over all 20 steps.
+
+| 5 s preset | Heads from step 4 | Python | C++ `off` | C++ `unpack` | Best reduction vs Python |
+| --- | --- | ---: | ---: | ---: | ---: |
+| T2VA `case_01` | 3/3/1 | 27.068 | 26.845 | 26.774 | 1.087% |
+| Ref2VA `matrix-40`, five images | 2/3/2 | 81.822 | 80.904 | 80.923 | 1.122% |
+
+The extra stream reduced T2VA time by 0.264% relative to `off` in four of
+four rounds. For five images, it increased median time by 0.024% and won
+one round. Leave `vq_overlap="off"` for that case.
+
+Both inputs used 1344 × 768, 124 frames at 24 fps and seed 42. The benchmark
+primed with seed 43, warmed Python, checked each C++ path for all 20 steps,
+released diagnostic caches and warmed all paths again. Across both cases,
+640 full-stack comparisons, 1,280 DiT output comparisons and 48 cross-stream
+checks matched Python byte for byte. No allocator retries occurred during
+timed rounds. Measurements stop before decoding and saving.

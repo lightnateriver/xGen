@@ -4,6 +4,8 @@ xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令�
 
 [H3 视频八卡](#h3-results) · [H3-Image 单卡](#h3-image-sp1) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [独立启动](#h3-standalone) · [Omni + xGen](#h3-omni) · [Agent 复现交接](docs/H3-NPU-V073-HANDOFF.md) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
 
+**从 GitHub 安装融合算子**　V0.7.3 可从 [xgen_ops 独立仓库](https://github.com/yjb767868009/xgen_ops) 安装 8 个融合库。按[双仓安装步骤](#h3-external-ops)操作，xGen 自动调用同一环境中的算子包。
+
 **首次在 8 × 910B3 上部署**　[离线安装 VC 和八个融合库](docs/H3-VC-INSTALL.md) → [制表与启动](#h3-standalone) → [五图性能配置与验收](docs/H3-NPU-BEST-CONFIG.md)。标准输入单独交付，仓库只提供哈希。
 
 <a id="h3-results"></a>
@@ -120,6 +122,26 @@ Base Ref2VA，SP8，1344 × 768，24 fps，124 / 243 帧，Euler 20 步，seed 4
 <a id="h3-standalone"></a>
 ## 启动独立 xGen
 
+<a id="h3-external-ops"></a>
+### 从独立仓安装融合算子
+
+已有 xGen 依赖和 VC 时，从 xGen 根目录执行。先加载匹配的 CANN。有卡安装会自动验卡，使用已分配的空闲卡。A2 无卡构建无需挂载设备和宿主驱动。
+
+```bash
+source /usr/local/Ascend/cann-9.1.0/set_env.sh
+git clone https://github.com/yjb767868009/xgen_ops.git ../xgen_ops
+git -C ../xgen_ops checkout --detach 5a32ec0dc29c7a15308c069ae20ffe006ce4b4e8
+python -m pip install -e ../xgen_ops
+python -m pip install --no-build-isolation --no-deps -e ./x_base -e ./x_diffusers
+XGEN_NPU_META=1 python x_base/tests/test_npu_fusion_meta.py
+```
+
+模型通过 x_base 的适配层按需调用 `xgen_ops`。无需指定动态库路径或在 x_base 里编译。参见[独立 wheel、断网部署和实卡验证](x_base/NPU_FUSION.md#xgen-v073)。
+
+### 整套离线安装与视频启动
+
+新机可用下方安装器一次准备框架、算子和 VC。预先准备同级 `xgen_ops` 目录或匹配的 wheel。安装器会创建自己的虚拟环境，可跳过上方两条 pip 安装命令及 Meta 检查。
+
 NPU 上的 MiniMax-H3 Base **T2VA、I2VA（FL2VA）和 Ref2VA** 默认使用 `--h3_noise_mode omni`。每个视觉条件、目标视频和目标音频都从请求 seed 独立生成 CPU FP32 噪声。启用调度缓存后，`--h3_final_adaln int8` 默认用 W8A8 计算末层投影，结果以 BF16 保存，50 个 DiT 块仍读原表。
 
 使用旧表时，首次请求从同源权重补算末层。T2VA 和 I2VA 读取 `$H3_MODEL/transformer`，Ref2VA 读取 `$H3_MODEL/transformer_ref`。只部署剥离权重时，请提前[生成包含两种末层的表](docs/H3-MODELS.md#adaln-npu)。
@@ -129,7 +151,7 @@ NPU 上的 MiniMax-H3 Base **T2VA、I2VA（FL2VA）和 Ref2VA** 默认使用 `--
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 npu-smi info
-ASCEND_RT_VISIBLE_DEVICES=0 bash tools/install_h3_npu.sh ../vc-attention.tar
+ASCEND_RT_VISIBLE_DEVICES=0 bash tools/install_h3_npu.sh ../vc-attention.tar ../xgen_ops
 source build/h3-npu/env.sh
 export H3_MODEL="$PWD/../weights/base"
 ASCEND_RT_VISIBLE_DEVICES=0 bash tools/prepare_h3_cache.sh
@@ -153,7 +175,8 @@ bash example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh performance
 在**独立的 Omni 环境**中使用 v0.35.0rc1、PyTorch 2.13 和 CANN 9.3.0.P253。准备[与当前环境匹配的插件 wheel 及 Omni 原生完整权重](docs/H3-NPU-V073-HANDOFF.md#omni)。先确认 8 卡空闲，只加载可信模型。插件启动脚本会使用 `--trust-remote-code`。
 
 ```bash
-# 终端 A，使用仅含本次构建结果的 dist 目录
+# 终端 A，在 Omni 环境中使用与其 ABI 匹配的两个 wheel
+python -m pip install --no-deps ./dist/xgen_ops-*.whl
 python -m pip install --no-deps ./dist/xgen_vllm_omni-*.whl
 export H3_OMNI_MODEL="$PWD/weights/omni" H3_PORT=19462
 XGEN_OMNI_ENABLE=1 XGEN_OMNI_PROFILE=performance python x_vllm_omni/tests/check_install.py

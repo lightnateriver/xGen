@@ -34,7 +34,7 @@ python tools/collect_env.py
 
 | 位置 | 用途 |
 |---|---|
-| `build_h3_optimizations.sh` | 目标 NPU 环境构建融合库，说明见 [NPU](../docs/H3-NPU-DEFAULT.md#operators) |
+| `build_h3_optimizations.sh` | 在当前环境安装 [xgen_ops](../x_base/NPU_FUSION.md#xgen-v073)。接受本地源码目录或 wheel，默认 `../xgen_ops` |
 | `lora_merge/merge_lora.py` | LoRA 权重合并，参数见脚本 `--help` |
 | `thirdpart_model/lightx2v_convert/` | LightX2V/Wan 权重转换与补丁 |
 | `thirdpart_model/seedvr2/` | SeedVR2 集成补丁与脚本 |

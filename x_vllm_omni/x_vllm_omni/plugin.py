@@ -6,7 +6,7 @@ from pathlib import Path
 
 LOG = logging.getLogger("vllm_omni.xgen")
 ARCHITECTURES = ("MiniMaxH3Pipeline", "MiniMaxH3ModularPipeline")
-LIBRARIES = ("libh3_quanta2a_ops.so", "libvc_laser_gain_head_cache.so",
+LIBRARIES = ("libvc_laser_gain_head_cache.so",
              "libvc_laser_quant_pv_runtime_cores_bridge.so")
 _registered = False
 

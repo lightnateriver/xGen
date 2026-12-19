@@ -17,6 +17,27 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def fusion_checksums():
+    """Check the installed package without importing Torch or initializing a device."""
+    from importlib.metadata import version
+    import xgen_ops
+    from xgen_ops.loader import LIBRARIES
+
+    require(version("xgen-ops") == "0.1.0", "Expected xgen-ops 0.1.0")
+    root = Path(xgen_ops.__file__).resolve().parent
+    record = json.loads((root / "build/native.json").read_bytes())
+    libs = record["libraries"]
+    require(len(libs) == 8 and set(libs) == {spec.path for spec in LIBRARIES.values()},
+            "Expected eight xgen_ops fusion libraries matching native.json")
+    rows = []
+    for name, expected in sorted(libs.items()):
+        with (root / name).open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(digest == expected, f"Rebuilt or corrupt xgen_ops library: {name}")
+        rows.append(f"{digest}  {name}\n")
+    return "".join(rows)
+
+
 def check_install():
     require(Path(sys.prefix).resolve() == (BUILD / "venv").resolve(), "source build/h3-npu/env.sh first")
     require(os.getenv("ASCEND_HOME_PATH"), "Load the CANN toolkit environment")
@@ -42,14 +63,8 @@ def check_install():
     binaries = list((opt / "op_impl/ai_core/tbe/kernel").glob(
         "*/vc_laser_quant_pv_runtime_cores_attention/VcLaserQuantPvRuntimeCoresAttention_*.o"))
     require(any(p.stat().st_size for p in binaries), "Missing v6 kernel binary")
-    entries = (BUILD / "fusion.sha256").read_text().splitlines()
-    require(len(entries) == 8, "Expected eight fusion libraries")
-    for line in entries:
-        digest, name = line.split("  ", 1)
-        with (ROOT / name).open("rb") as f:
-            require(hashlib.file_digest(f, "sha256").hexdigest() == digest, f"Rebuilt or corrupt library: {name}")
-    overrides = [k for k, v in os.environ.items() if k.startswith("H3_") and k.endswith("_LIBRARY") and v]
-    require(not overrides, f"Clear library overrides in a clean shell: {overrides}")
+    require((BUILD / "fusion.sha256").read_text() == fusion_checksums(),
+            "xgen_ops changed since installation. Check the active Python environment.")
     print(f"INSTALL_OK {soc}: import locations, VC validation record, v6 OPP and eight fusion checksums")
 
 
@@ -74,8 +89,15 @@ def check_assets():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", action="store_true", help="also check the freshly prepared Ref2VA assets")
+    parser.add_argument("--record-fusion", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
+        if args.record_fusion:
+            require(Path(sys.prefix).resolve() == (BUILD / "venv").resolve(), "Use the installer environment")
+            checksums = fusion_checksums()
+            with (BUILD / "fusion.sha256").open("x") as out:
+                out.write(checksums)
+            raise SystemExit(0)
         check_install()
         if args.assets:
             check_assets()

@@ -18,7 +18,7 @@
 
 图像与视频分别使用独立进程。进程内共享的注意力管理器会在加载模型时更新后端，`vc_v6` 只给图像主块选择 VC，短序列 Token Refiner 保持 SDPA。保留视频的 OPP 目录，给图像配置单独的 56 头版本。
 
-使用已安装 MiniMax-H3-Image 及其 Diffusers 实现、xGen、CANN 及 torch_npu 的 Linux aarch64 环境。测试环境为 910B3、torch 2.10.0+cpu、torch_npu 2.10.0.post4、Diffusers 0.42.0.dev0（0905b667）和 Transformers 5.14.1。fast 还需要带 ExpCast、gain 与 bridge 的 [VC-Attention 安装](H3-NPU-DEFAULT.md#vc)。以下命令从仓库根目录运行，环境变量指向自己的模型和安装目录。
+使用已安装 MiniMax-H3-Image 及其 Diffusers 实现、xGen、CANN 及 torch_npu 的 Linux aarch64 环境。测试环境为 910B3、torch 2.10.0+cpu、torch_npu 2.10.0.post4、Diffusers 0.42.0.dev0（0905b667）和 Transformers 5.14.1。fast 还需要带 ExpCast、gain 与 bridge 的 [VC-Attention 安装](H3-NPU-DEFAULT.md#vc)。先完成[独立仓下载和八库接入](../x_base/NPU_FUSION.md#xgen-v073)。以下命令从仓库根目录运行，环境变量指向自己的模型和安装目录。
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -26,12 +26,12 @@ export ASCEND_RT_VISIBLE_DEVICES=0  # 替换为一张可用卡
 export H3_IMAGE_MODEL=/path/to/MiniMax-H3-Image
 export H3_VC_ATTN_STOCK_DIR=/path/to/attention_install/packages/vendors/vc_laser_quant_pv_runtime_cores
 export H3_VC_ATTN_OPT_DIR="$PWD/build/h3_image_sp1_vc56_910b3"
-PYTHON=python BUILD_JOBS=4 bash tools/build_h3_optimizations.sh
+python -c 'import xgen_ops; print(xgen_ops.__file__)'
 bash tools/build_vclaser_int8pv_override.sh --soc Ascend910B3 \
   --stock-opp "$H3_VC_ATTN_STOCK_DIR" --out "$H3_VC_ATTN_OPT_DIR"
 ```
 
-最后一条命令会重建输出目录。为 56 头版本指定专用新路径，保留原有视频 OPP。重编 f5_quanta2a 以支持单片打包和 Image 的 32 维旋转位置编码。fast 启动器将新 OPP 放在 stock 前，两个目录都必须在 Python 启动之前设置。旧内核可能把已打包的 V 当成普通 FP16 数据。加载时自动用合成输入核验 56 头的 INT8-PV 和 7-bit PV，拒绝错误的算子组合。
+最后一条命令会重建输出目录。为 56 头版本指定专用新路径，保留原有视频 OPP。独立仓指定版本的 f5_quanta2a 已包含单片打包和 Image 的 32 维旋转位置编码支持。fast 启动器将新 OPP 放在 stock 前，两个目录都必须在 Python 启动之前设置。旧内核可能把已打包的 V 当成普通 FP16 数据。加载时自动用合成输入核验 56 头的 INT8-PV 和 7-bit PV，拒绝错误的算子组合。
 
 ## 文生图与参考图编辑
 

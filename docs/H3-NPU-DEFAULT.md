@@ -30,27 +30,25 @@ Ref2VA 单次入口的 `h3_dit_residency=auto` 会逐请求选择常驻或参考
 <a id="operators"></a>
 ## Ascend 融合算子安装
 
-完整安装请运行一次[离线安装器](H3-VC-INSTALL.md)。以下手动命令仅用于单独构建 xGen 的八个融合库。目标为 Ascend 910B（`dav-2201`）Linux aarch64，使用匹配的 CANN、PyTorch/torch_npu、AscendC、CMake 和 C++17 工具链。源码位于 `x_base/x_base/operator/npu_fusion/`。
+按[双仓安装与验卡](../x_base/NPU_FUSION.md#xgen-v073)将独立算子包安装在运行 xGen 的同一环境。若使用[整套离线安装器](H3-VC-INSTALL.md)，先加载 CANN 和 `build/h3-npu/env.sh`。以下示例中的 0 需换成已分配的空闲卡。
 
 ```bash
-source /usr/local/Ascend/ascend-toolkit/set_env.sh
-python -m pip install --use-pep517 --no-deps --no-build-isolation -e ./x_base -e ./x_diffusers
-PYTHON=python BUILD_JOBS=4 bash tools/build_h3_optimizations.sh
 XGEN_NPU_META=1 python x_base/tests/test_npu_fusion_meta.py
+ASCEND_RT_VISIBLE_DEVICES=0 python x_base/tests/check_xgen_ops.py
 ```
 
-按实际 CANN 安装位置调整路径。Meta 检查只确认算子注册、shape 和 dtype，设备计算仍需实际验证。
+xGen 保留原有模型接口。动态库由独立包按需注册，八个路径变量已退出当前调用流程。
 
-| 能力 | 默认库，相对于 `operator/npu_fusion/` | 覆盖变量 |
-|---|---|---|
-| `swiglu` | `f1b/build/libh3_swiglu_quant_reuse.so` | `H3_SWIGLU_QUANT_REUSE_LIBRARY` |
-| `gate_residual` | `f2a/build/libh3_gate_residual.so` | `H3_GATE_RESIDUAL_LIBRARY` |
-| `norm_quant` | `f2_nq2/build/libh3_norm_affine_quant2_cached.so` | `H3_NQ2_CACHED_LIBRARY` |
-| `rope` | `f3/build/libh3_partial_rope.so` | `H3_PARTIAL_ROPE_LIBRARY` |
-| `phaa_layout` | `f4/build/libh3_phaa_layout.so` | `H3_PHAA_LAYOUT_LIBRARY` |
-| `laser_preprocess` | `f4_preprocess/build/libh3_phaa_preprocess.so` | `H3_PHAA_PREPROCESS_LIBRARY` |
-| `merge_quant` | `f4_merge_quant/build/libh3_merge_quant.so` | `H3_MERGE_QUANT_LIBRARY` |
-| SP8 Quant A2A（f5） | `f5_quanta2a/build/libh3_quanta2a_ops.so` | `H3_QUANTA2A_OPS_LIBRARY` |
+| 能力 | 独立包接口 |
+|---|---|
+| `swiglu` | `swiglu_quant` |
+| `gate_residual` | `gate_residual` |
+| `norm_quant` | `norm_affine_quant`、`residual_norm_affine_quant` |
+| `rope` | `partial_rope` |
+| `phaa_layout` | `pack_qkv`、`pack_back`、`merge_back` |
+| `laser_preprocess` | `preprocess` |
+| `merge_quant` | `merge_quant` |
+| SP8 Quant A2A（f5） | `xgen_ops.quanta2a_ops` 的 24 个接口 |
 
 `shared_qkv` 和 `text_cache` 复用 PyTorch/torch_npu。f5 由 SP8 通信路径使用，不单列为 `--h3-opts` 选项。八个动态库与九项功能的统计口径不同。包含编译库的 wheel 按对应平台和 ABI 构建，不能跨环境复用未经确认的二进制。
 

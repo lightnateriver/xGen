@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Install the standalone MiniMax-H3 video stack in a new checkout, without network access.
 set -euo pipefail
-if [[ $# != 1 || $1 == -h || $1 == --help ]]; then
-    echo "Usage: bash tools/install_h3_npu.sh <vc-attention-git-directory | vc-attention.tar>"
+if [[ $# -lt 1 || $# -gt 2 || $1 == -h || $1 == --help ]]; then
+    echo "Usage: bash tools/install_h3_npu.sh <vc-attention-git-directory | vc-attention.tar> [xgen_ops-directory | wheel]"
     echo "Load CANN, select a free build device and use Python 3.12 with the video dependencies."
-    [[ $# == 1 ]] && exit 0
+    [[ ${1:-} == -h || ${1:-} == --help ]] && exit 0
     exit 2
 fi
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -14,15 +14,15 @@ for tool in python git cmake make g++ opc ffmpeg ffprobe; do
 done
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 source_path=$(realpath -- "$1")
+ops_path=$(realpath -- "${2:-$root/../xgen_ops}")
+[[ -f "$ops_path/xgen_ops/loader.py" || ( -f "$ops_path" && "$ops_path" == *.whl ) ]] ||
+    fail "Provide the xgen_ops checkout or wheel as the second argument"
 cd "$root"
 dest="$root/build/h3-npu"
 vc="$dest/vc-attention"
 pin=161108e910d86b4db954d5fb18b221ce876e2bed
 [[ "$root" != *:* && "$root" != *" "* ]] || fail "Use a checkout path without spaces or colons"
 [[ ! -e "$dest" ]] || fail "$dest exists. Use a fresh checkout or source $dest/env.sh after a successful build."
-for dir in x_base/x_base/operator/npu_fusion/*/build; do
-    [[ ! -e "$dir" ]] || fail "Existing build in $dir. Use a fresh checkout."
-done
 [[ -z "${VC_ATTENTION_ASCEND_BUNDLE:-}${H3_VC_ATTN_OPT_DIR:-}${H3_VC_ATTN_STOCK_DIR:-}" ]] ||
     fail "Use a new shell without previous VC settings"
 IFS=: read -r -a old_opps <<< "${ASCEND_CUSTOM_OPP_PATH:-}"
@@ -72,7 +72,7 @@ source "$dest/venv/bin/activate"
     cd "$dest"
     python - <<'PY'
 from importlib import metadata, util
-for name in ('vc_attention', 'x_base', 'x_diffusers'):
+for name in ('vc_attention', 'x_base', 'x_diffusers', 'xgen_ops'):
     if util.find_spec(name) is not None:
         raise SystemExit(f"Conflicting {name} package. Check PYTHONPATH and the framework environment.")
 for name in ('torch', 'torch_npu', 'diffusers', 'transformers', 'accelerate', 'setuptools', 'wheel'):
@@ -116,11 +116,8 @@ PY
 soc=$(<"$dest/soc.txt")
 stock=$(<"$dest/vendor.txt")
 opt="$dest/vclaser_int8pv_override_$soc"
-PYTHON=python BUILD_JOBS="${BUILD_JOBS:-6}" bash tools/build_h3_optimizations.sh
-libs=(x_base/x_base/operator/npu_fusion/*/build/libh3*.so)
-[[ ${#libs[@]} == 8 && -s x_base/x_base/operator/npu_fusion/f5_quanta2a/build/libh3_quanta2a_ops.so ]] ||
-    fail "Expected eight xGen fusion libraries including f5"
-sha256sum "${libs[@]}" > "$dest/fusion.sha256"
+PYTHON=python BUILD_JOBS="${BUILD_JOBS:-6}" bash tools/build_h3_optimizations.sh "$ops_path"
+python tools/check_h3_npu.py --record-fusion
 bash tools/build_vclaser_int8pv_override.sh --soc "$soc" --stock-opp "$stock" --out "$opt"
 test -s "$opt/op_impl/ai_core/tbe/vc_laser_quant_pv_runtime_cores_impl/vc_laser_int8pv_vec.h"
 {

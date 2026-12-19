@@ -65,12 +65,11 @@ python tools/h3_sp8/cases.py --check-image5 "$H3_INPUTS"
 
 ### 先准备一次
 
-已有可用资产可跳过对应构建步骤。按[模型说明](H3-MODELS.md#base)准备完整 Diffusers 目录，含 `transformer_ref`、`vae`、`audio_vae`、文本组件与调度器。依赖已安装时执行以下命令。
+已有可用资产可跳过对应构建步骤。按[模型说明](H3-MODELS.md#base)准备完整 Diffusers 目录，含 `transformer_ref`、`vae`、`audio_vae`、文本组件与调度器。依赖已安装时先完成[独立仓下载、框架安装和八库验卡](../x_base/NPU_FUSION.md#xgen-v073)。手动安装时保持同一个 Python 环境。已通过整套离线安装器完成部署时，先执行 `source build/h3-npu/env.sh`，跳过 VC 和覆盖包构建。
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 export XGEN_DEVICE=npu
-python -m pip install --no-deps -e ./x_base -e ./x_diffusers
 export H3_MODEL="$PWD/weights/base"
 export H3_DIT="$PWD/model-cache/base-ref2va"
 export H3_ADALN="$PWD/model-cache/ref2va-21step.safetensors"
@@ -92,14 +91,13 @@ python tools/adaln_cache/prepare_h3_base_cache.py \
 先按[VC-Attention 安装文档](H3-NPU-DEFAULT.md#vc)安装带原生 ExpCast、gain 和 bridge 的版本。在当前 CANN 环境编译以下库。已安装 VC 但脚本未找到基础 OPP 时，传入 `--stock-opp` 指向 `packages/vendors/vc_laser_quant_pv_runtime_cores`。
 
 ```bash
-PYTHON=python BUILD_JOBS=6 bash tools/build_h3_optimizations.sh
 export H3_VC_ATTN_OPT_DIR="$PWD/build/vclaser_int8pv_override_Ascend910B3"
 bash tools/build_vclaser_int8pv_override.sh --soc Ascend910B3 --out "$H3_VC_ATTN_OPT_DIR"
 ```
 
 ### 热态启动
 
-在新终端中重新导出以上模型和 OPP 变量。以下两个运行目录都必须是新路径。启动器不会覆盖原有结果。
+在新终端中重新导出以上模型和 OPP 变量，并激活装有 xgen_ops 的同一环境。以下两个运行目录都必须是新路径。启动器不会覆盖原有结果。
 
 ```bash
 export H3_INPUTS="$PWD/../inputs"
@@ -157,7 +155,7 @@ weights/omni/
 
 已有可工作的 Omni 用户直接使用原模型根目录。不要传入独立版的剥离权重或离线表。运行时根据真实时间步和权重版本构建精确投影表，逐层释放宽投影设备权重，CPU 保留主权重。预算默认每卡 1 GiB，更换调度或新输入布局可能引发准备开销。
 
-有匹配平台的 wheel 优先直接使用。实测文件 `xgen_vllm_omni-0.7.2.dev36-cp312-cp312-linux_aarch64.whl` 的 SHA256 为 `d1c608aeb595747f3bd647bedbd47d3dec2bef01a69e415f38a20c7e139121db`。自行构建时，按[打包说明](../x_vllm_omni/README.md#build-from-the-xgen-checkout)在干净目录准备本环境的 `BUNDLE`。需要 f5 融合库、VC gain 库、VC bridge 库以及含 op_api 和 op_impl 的 v6 OPP。只把这四项放进 BUNDLE。用完整 checkout 构建，打包脚本会读取相邻 x_base 的共享算子源码。
+有匹配平台的 wheel 优先直接使用。实测文件 `xgen_vllm_omni-0.7.2.dev36-cp312-cp312-linux_aarch64.whl` 的 SHA256 为 `d1c608aeb595747f3bd647bedbd47d3dec2bef01a69e415f38a20c7e139121db`。该文件属于分仓前的历史实测。当前源码的 performance 模式在 Omni 环境中单独安装 `xgen_ops`。按[打包说明](../x_vllm_omni/README.md#build-from-the-xgen-checkout)准备 `BUNDLE`，仅包含 VC gain、VC bridge 和 v6 OPP。用完整 checkout 构建以共享 x_base 的 Python 适配层。
 
 ```bash
 # 仅当需要从源码构建，先按打包说明设置 BUNDLE
@@ -166,7 +164,8 @@ XGEN_OMNI_BUILD_BUNDLE="$BUNDLE" python -m pip wheel --no-deps --no-build-isolat
 ```
 
 ```bash
-# dist 仅放本次要使用的一个 wheel
+# 每个包只保留一个与当前 Omni 环境 ABI 匹配的 wheel
+python -m pip install --no-deps ./dist/xgen_ops-*.whl
 python -m pip install --no-deps --force-reinstall ./dist/xgen_vllm_omni-*.whl
 export XGEN_OMNI_ENABLE=1 XGEN_OMNI_PROFILE=performance XGEN_OMNI_RESIDENT=1
 python x_vllm_omni/tests/check_install.py

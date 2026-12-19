@@ -14,7 +14,7 @@ from vllm_omni.diffusion.models.minimax_h3.minimax_h3_blocks import (
 )
 from vllm_omni.diffusion.models.minimax_h3.minimax_h3_transformer import MiniMaxH3DiTModel
 
-from .kernels import quanta2a_ops as ops
+from .kernels import loader, quanta2a_ops as ops
 from .kernels.sp8 import SP8Attention
 from .plugin import Config, LIBRARIES
 from .resident import INT8_METHODS, native_weights, timed
@@ -47,8 +47,8 @@ def load_kernels():
     import torch_npu  # noqa: F401
 
     bundle = Config.read().bundle
-    ops.load_from_path(bundle / LIBRARIES[0])
-    for library in LIBRARIES[1:]:
+    loader.load("quanta2a")
+    for library in LIBRARIES:
         torch.ops.load_library(str(bundle / library))
     for namespace, name in (
         ("vc_laser_gain_head_cache", "build_gains"),

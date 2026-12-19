@@ -15,7 +15,8 @@
 | 比较 H3-Image 的 1K、2K、4K 速度和精度 | [单卡 45 点与迁移前后对照](H3-IMAGE-SP1-BENCHMARK.md) · [分阶段 CSV](benchmarks/h3-image-v073-sp1.csv) |
 | CUDA 默认方案、依赖和精度回退 | [CUDA](H3-CUDA.md) |
 | NPU 默认方案、VC 与融合算子安装 | [NPU](H3-NPU-DEFAULT.md) |
-| 新机安装 VC、编译 VcLaser v6 和八个融合库、生成 Ref2VA 缓存 | [910B3 离线安装](H3-VC-INSTALL.md) |
+| 从 GitHub 安装 xgen_ops 并验证 V0.7.3 适配层 | [双仓安装与验卡](../x_base/NPU_FUSION.md#xgen-v073) |
+| 新机安装 VC、编译 VcLaser v6 和安装 xgen_ops、生成 Ref2VA 缓存 | [910B3 离线安装](H3-VC-INSTALL.md) |
 | 选择 performance 或 auto、验收五图 5 秒性能 | [910B3 最佳配置](H3-NPU-BEST-CONFIG.md) |
 | 查 v0.7.2-temp NPU 910B3 优化交接、编译启动与全量性能显存表 | [v0.7.2-temp 优化交接](H3-NPU-V072-HANDOFF.md) |
 | 启动 HTTP、提交任务和对接 MaaS | [在线服务](H3-ONLINE.md) |

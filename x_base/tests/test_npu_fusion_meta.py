@@ -70,6 +70,18 @@ class NPUFusionMeta(unittest.TestCase):
         schema = str(self.torch.ops.h3_phaa_layout.pack._schemas[""])
         self.assertIn("Tensor(a!)", schema);self.assertIn("Tensor(b!)", schema);self.assertIn("Tensor(c!)", schema)
 
+    def test_quanta2a_block_limits(self):
+        from npu_fusion import quanta2a_ops
+
+        v = self.tensor(1, 384, 8, 128)
+        for limit in (None, 1, 64):
+            result = quanta2a_ops.v_pack_bhsd(v, 257, blocks=limit)
+            self.assertEqual(tuple(result.shape), (8, 1, 384, 128))
+            self.assertEqual(result.dtype, self.torch.float16)
+        for limit in (0, 65):
+            with self.assertRaises(RuntimeError):
+                quanta2a_ops.v_pack_bhsd(v, 257, blocks=limit)
+
     def test_device_remains_uninitialized(self):
         self.assertFalse(self.torch.npu.is_initialized())
 

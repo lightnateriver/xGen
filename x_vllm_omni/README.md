@@ -1,6 +1,6 @@
 # xGen MiniMax-H3 backend for vLLM-Omni
 
-For the tested V0.7.3 recipe, see the [8 × 910B3 handoff](../docs/H3-NPU-V073-HANDOFF.md#omni), [server launcher](../tools/h3_sp8/omni.sh) and [multipart client](../tools/h3_sp8/request.py). V0.7.3 names the Git branch. The tested wheel identifies itself as `0.7.2.dev36`.
+For the tested V0.7.3 recipe, see the [8 × 910B3 handoff](../docs/H3-NPU-V073-HANDOFF.md#omni), [server launcher](../tools/h3_sp8/omni.sh) and [multipart client](../tools/h3_sp8/request.py). V0.7.3 names the Git branch. The historical pre-split wheel identifies itself as `0.7.2.dev36`.
 
 This plugin targets the MiniMax-H3 Base video pipeline in vLLM-Omni `v0.35.0rc1` on a single 8 × Ascend 910B3 host. It registers the existing `MiniMaxH3Pipeline` and `MiniMaxH3ModularPipeline` architecture names through `vllm_omni.general_plugins`. Existing model directories, clients, URLs and multipart requests stay the same. The separate LongCat patch is unrelated. This adapter does not register a separate disaggregated decoder or change non-H3 model registrations.
 
@@ -9,7 +9,7 @@ This plugin targets the MiniMax-H3 Base video pipeline in vLLM-Omni `v0.35.0rc1`
 Install the wheel built for your Python, PyTorch, torch_npu, CANN and device architecture on all workers. Keep your existing Omni installation. Set environment variables before starting the server and restart it to change profile.
 
 ```bash
-python -m pip install --no-deps ./xgen_vllm_omni-*.whl
+python -m pip install --no-deps ./xgen_ops-*.whl ./xgen_vllm_omni-*.whl
 export XGEN_OMNI_ENABLE=1
 unset XGEN_OMNI_PROFILE  # performance
 ```
@@ -63,10 +63,9 @@ Use a trusted checkpoint. To compare modes, replay the same seed, prompt, images
 
 ## Build from the xGen checkout
 
-Use the target Ascend container. Set `BUNDLE` to an empty staging directory and source the CANN environment. The [VcLaser v6 build](../x_base/x_base/operator/vc_laser_int8pv/README.md) needs the stock vendor OPP from vc-attention. Supply the gain and bridge libraries from the same vendor build, linked against the target PyTorch and torch_npu. The resulting directory should contain these files.
+Use the target Ascend container. Install [xgen_ops](../x_base/NPU_FUSION.md#xgen-v073) separately for performance mode, built against the Omni worker ABI. The compatible profile can run without it. Set `BUNDLE` to an empty staging directory and source the CANN environment. The [VcLaser v6 build](../x_base/x_base/operator/vc_laser_int8pv/README.md) needs the stock vendor OPP from vc-attention. Supply the gain and bridge libraries from the same vendor build, linked against the target PyTorch and torch_npu. The resulting directory should contain these files.
 
 ```text
-libh3_quanta2a_ops.so
 libvc_laser_gain_head_cache.so
 libvc_laser_quant_pv_runtime_cores_bridge.so
 opp/
@@ -80,15 +79,10 @@ mkdir -p "$BUNDLE"
 bash tools/build_vclaser_int8pv_override.sh --soc Ascend910B3 --out "$BUNDLE/opp"
 cp "$VC_LIB_DIR/libvc_laser_gain_head_cache.so" "$BUNDLE/"
 cp "$VC_LIB_DIR/libvc_laser_quant_pv_runtime_cores_bridge.so" "$BUNDLE/"
-KERNEL=x_base/x_base/operator/npu_fusion/f5_quanta2a
-cmake -S "$KERNEL" -B "$KERNEL/build" -DCMAKE_BUILD_TYPE=Release \
-  -DPython3_EXECUTABLE="$(command -v python)" -DCMAKE_PREFIX_PATH="$ASCEND_HOME_PATH"
-cmake --build "$KERNEL/build" -j4
-cp "$KERNEL/build/libh3_quanta2a_ops.so" "$BUNDLE/"
 XGEN_OMNI_BUILD_BUNDLE="$BUNDLE" python -m pip wheel --no-deps --no-build-isolation \
   -w dist ./x_vllm_omni
 ```
 
-Omit `XGEN_OMNI_BUILD_BUNDLE` for a Python-only wheel and point `XGEN_OMNI_BUNDLE` to that directory at runtime for performance mode. A missing performance bundle raises an installation error. Build from a clean source directory to avoid stale artifacts. The wheel includes the shared Python operators and does not require importing xGen's standalone service.
+Omit `XGEN_OMNI_BUILD_BUNDLE` for a Python-only wheel and point `XGEN_OMNI_BUNDLE` to that directory at runtime for performance mode. A missing performance bundle raises an installation error. Build from a clean source directory to avoid stale artifacts. The wheel includes the shared Python adapters and does not require importing xGen's standalone service.
 
 Run the discovery tests from the repository root with `PYTHONPATH=x_vllm_omni python -m pytest -q x_vllm_omni/tests`.

@@ -2,6 +2,10 @@
 
 X_BASE 是 X_GEN 的基础库，实现各类高性能加速特性。
 
+## H3 融合算子
+
+本版保留 `x_base.operator.npu_fusion` 的 Python 接口。原生库由 [xgen_ops](https://github.com/yjb767868009/xgen_ops) 提供。在同一 Python 环境中分别安装算子和框架，x_base 会按需导入算子包。详见[源码安装、wheel 与验卡](NPU_FUSION.md#xgen-v073)。
+
 ## 加速特性
 
 ### 分布式并行

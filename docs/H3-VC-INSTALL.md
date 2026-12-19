@@ -1,8 +1,10 @@
 # 在 910B3 从源码安装 MiniMax-H3 视频算子
 
-[项目首页](../README.md) · [八个融合库与覆盖变量](H3-NPU-DEFAULT.md#operators) · [五图实测与配置](H3-NPU-BEST-CONFIG.md)
+[项目首页](../README.md) · [融合库与适配层](H3-NPU-DEFAULT.md#operators) · [五图实测与配置](H3-NPU-BEST-CONFIG.md)
 
 本页针对 Linux AArch64、独立 xGen、MiniMax-H3 Base Ref2VA。完成后将得到一个独立 Python 环境、基础 VC 的原生组件、八个融合库、VcLaser v6 覆盖包和一对 20 步模型资产。安装与制表用一张已分配的空闲卡。五图性能测试用同机连续八卡 0–7。H3-Image 和 vLLM-Omni 分别使用[图像环境](H3-IMAGE-SP1-NPU.md)和[插件环境](H3-NPU-V073-HANDOFF.md#omni)。
+
+**只安装或更新八库**　已有 VC 环境可直接按[独立安装说明](../x_base/NPU_FUSION.md#xgen-v073)安装 xgen_ops。下方离线流程也使用同一算子包，会在新虚拟环境中安装它。
 
 ## 1. 准备环境和目录
 
@@ -20,6 +22,7 @@
 ```text
 工作目录/
 ├── xGen/                 # 本版完整源码，含 tools/install_h3_npu.sh
+├── xgen_ops/             # 固定版本的独立算子仓，也可提供匹配的 wheel
 ├── vc-attention.tar      # 固定版本的 Git 源码归档，或使用相邻的 vc-attention/ Git 仓库
 ├── inputs/               # 仅用于基准
 └── weights/base/         # 完整 Diffusers Base，可另设 H3_MODEL
@@ -34,7 +37,14 @@ command -v python git cmake make g++ opc ffmpeg ffprobe
 python -c 'import torch, torch_npu, diffusers, transformers; from diffusers import MiniMaxH3Scheduler, MiniMaxH3Transformer3DModel; print(torch.__version__, torch_npu.__version__, diffusers.__version__, transformers.__version__)'
 ```
 
-## 2. 准备固定版本 VC 源码
+## 2. 准备算子和 VC 源码
+
+在联网机器的 xGen 根目录下载算子，然后将同级目录带到离线环境。已有匹配的 wheel 可跳过。使用源码时需要 setuptools 77.0.3 或更新版本及 wheel。
+
+```bash
+git clone https://github.com/yjb767868009/xgen_ops.git ../xgen_ops
+git -C ../xgen_ops checkout --detach 5a32ec0dc29c7a15308c069ae20ffe006ce4b4e8
+```
 
 **已有离线包时直接跳到第 3 节。** 基础 VC 来自 [VC-Attention 0.8.1](https://gitee.com/czf1234/vc-attention/tree/161108e910d86b4db954d5fb18b221ce876e2bed)。xGen 仓内提供 [VcLaser v6 的 Ascend C 覆盖源码](../x_base/x_base/operator/vc_laser_int8pv/)，编译还需要基础 VC 生成的厂商算子目录（stock OPP）、gain 和 bridge。
 
@@ -55,18 +65,18 @@ sha256sum vc-attention.tar > vc-attention.tar.sha256
 
 ```bash
 # 从 xGen 根目录执行
-ASCEND_RT_VISIBLE_DEVICES=0 bash tools/install_h3_npu.sh ../vc-attention.tar
+ASCEND_RT_VISIBLE_DEVICES=0 bash tools/install_h3_npu.sh ../vc-attention.tar ../xgen_ops
 source build/h3-npu/env.sh
 python tools/check_h3_npu.py
 ```
 
-已有固定提交的 Git 仓库时，把参数 `../vc-attention.tar` 换为 `../vc-attention`。两种方式二选一。默认 VC 用 4 个编译任务，八库用 6 个。内存较小时可在命令前设置 `BUILD_JOBS=2`。
+第二个参数可指定本地 `xgen_ops` 源码目录或单个 wheel 路径。省略时查找同级 `../xgen_ops` 目录。请勿设置跳过原生构建的环境变量。已有固定提交的 Git 仓库时，把参数 `../vc-attention.tar` 换为 `../vc-attention`。两种方式二选一。默认 VC 用 4 个编译任务，八库用 6 个。内存较小时可在命令前设置 `BUILD_JOBS=2`。
 
 [安装器](../tools/install_h3_npu.sh)会依次执行以下步骤。
 
 1. 核对 VC 提交和 1,530 份源码的内容，建立 `build/h3-npu/venv`，通过原解释器的包目录使用已装框架，跳过原环境的 editable 启动钩子。以 PEP 517 和 `--no-build-isolation` 离线安装本地 x_base 和 x_diffusers。
 2. 以 `VC_ATTENTION_BUILD_ASCEND=1` 触发原生编译。核对 QK 五项、ExpCast 四项均为 `build`，两种公开 API 的单卡数值自检通过，gain 和 bridge 已注册。
-3. 调用 [build_h3_optimizations.sh](../tools/build_h3_optimizations.sh)，核对八个库和 f5，写入 `build/h3-npu/fusion.sha256`。
+3. 调用 [build_h3_optimizations.sh](../tools/build_h3_optimizations.sh)安装独立算子包，按包内清单核对 8 个库的 SHA-256，再将安装时的相对路径和哈希写入 `build/h3-npu/fusion.sha256`。
 4. 从本次 VC 安装清单读取真实 SoC 和 `vendor_root`，显式传给 [build_vclaser_int8pv_override.sh](../tools/build_vclaser_int8pv_override.sh)。覆盖包使用专用新目录。**手动运行该底层脚本时，`--out` 指定的目录会被清空，切勿指向基础 OPP 或已有部署。**
 5. 看到 `H3_NPU_READY` 后再加载 `env.sh`。自检打印 `INSTALL_OK` 代表当前解释器、安装记录、OPP 路径及八库哈希检查通过。整网命中还要看实际推理日志。
 

@@ -7,6 +7,8 @@ import os
 
 import torch
 
+from . import loader
+
 
 LOG = logging.getLogger("xgen.optim")
 
@@ -93,13 +95,13 @@ def quant_matmul(q, scale, linear, shape):
 
 class Kernels:
     SPECS = {
-        "swiglu": ("swiglu_quant", "reuse"),
-        "gate_residual": ("gate_residual", None),
-        "norm_quant": ("nq2", True),
-        "rope": ("partial_rope", None),
-        "phaa_layout": ("phaa_layout", None),
-        "laser_preprocess": ("phaa_preprocess", None),
-        "merge_quant": ("merge_quant", None),
+        "swiglu": ("swiglu_quant", "swiglu"),
+        "gate_residual": ("gate_residual", "gate"),
+        "norm_quant": ("nq2", "norm"),
+        "rope": ("partial_rope", "rope"),
+        "phaa_layout": ("phaa_layout", "layout"),
+        "laser_preprocess": ("phaa_preprocess", "preprocess"),
+        "merge_quant": ("merge_quant", "merge"),
     }
 
     def __init__(self, diagnostics):
@@ -112,26 +114,26 @@ class Kernels:
         device = str(value.device)
         if device not in self.arch:
             try:
+                loader.backend()
+                from xgen_ops.target import family
                 name = torch.npu.get_device_name(value.device)
-                self.arch[device] = str(name).startswith("Ascend910B")
-            except (AttributeError, RuntimeError):
+                self.arch[device] = family(str(name))
+            except ImportError as error:
+                self.diagnostics.fallback(feature, f"xgen_ops unavailable: {error}")
+                return None
+            except (AttributeError, RuntimeError, ValueError):
                 self.arch[device] = False
         if not self.arch[device]:
-            self.diagnostics.fallback(feature, "compiled kernel requires dav-2201 / Ascend910B")
+            self.diagnostics.fallback(feature, "compiled kernel requires a supported A2 or A3 SoC")
             return None
         if feature not in self.loaded:
-            module_name, argument = self.SPECS[feature]
-            module = importlib.import_module("x_base.operator.npu_fusion." + module_name)
-            path = module.library_path() if argument is None else module.library_path(argument)
+            module_name, library = self.SPECS[feature]
+            module = importlib.import_module("." + module_name, __package__)
             reason = None
-            if not path.is_file():
-                reason = f"library missing: {path.name}"
-            else:
-                try:
-                    from x_base.operator.npu_fusion.loader import load_library
-                    load_library(path)
-                except (OSError, RuntimeError) as error:
-                    reason = f"library load failed: {type(error).__name__}: {error}"
+            try:
+                loader.load(library)
+            except (ImportError, OSError, RuntimeError) as error:
+                reason = f"xgen_ops load failed: {type(error).__name__}: {error}"
             self.loaded[feature] = (module, reason)
         module, reason = self.loaded[feature]
         if reason:

@@ -23,9 +23,10 @@ def fusion_checksums():
     import xgen_ops
     from xgen_ops.loader import LIBRARIES
 
-    require(version("xgen-ops") == "0.1.0", "Expected xgen-ops 0.1.0")
+    require(version("xgen-ops") == getattr(xgen_ops, "__version__", None) == "0.7.3",
+            "Expected xgen-ops 0.7.3 in the active Python environment")
     root = Path(xgen_ops.__file__).resolve().parent
-    record = json.loads((root / "build/native.json").read_bytes())
+    record = xgen_ops.loader.build_record()
     libs = record["libraries"]
     require(len(libs) == 8 and set(libs) == {spec.path for spec in LIBRARIES.values()},
             "Expected eight xgen_ops fusion libraries matching native.json")

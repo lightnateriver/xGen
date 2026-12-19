@@ -9,7 +9,7 @@ description = "Opt-in xGen MiniMax-H3 backend for vLLM-Omni on Ascend"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]
-performance = ["xgen-ops==0.1.0"]
+performance = ["xgen-ops==0.7.3"]
 
 [project.entry-points."vllm_omni.general_plugins"]
 xgen = "x_vllm_omni.plugin:register"

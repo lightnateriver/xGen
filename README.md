@@ -4,7 +4,7 @@ xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令�
 
 [H3 视频八卡](#h3-results) · [H3-Image 单卡](#h3-image-sp1) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [独立启动](#h3-standalone) · [Omni + xGen](#h3-omni) · [Agent 复现交接](docs/H3-NPU-V073-HANDOFF.md) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
 
-**从 GitHub 安装融合算子**　V0.7.3 可从 [xgen_ops 独立仓库](https://github.com/yjb767868009/xgen_ops) 安装 8 个融合库。按[双仓安装步骤](#h3-external-ops)操作，xGen 自动调用同一环境中的算子包。
+**从 GitHub 安装融合算子**　本分支使用 [xgen_ops v0.7.3](https://github.com/yjb767868009/xgen_ops/tree/v0.7.3) 的 8 个融合库。按[双仓安装步骤](#h3-external-ops)操作，xGen 自动调用同一环境中的算子包。
 
 **首次在 8 × 910B3 上部署**　[离线安装 VC 和八个融合库](docs/H3-VC-INSTALL.md) → [制表与启动](#h3-standalone) → [五图性能配置与验收](docs/H3-NPU-BEST-CONFIG.md)。标准输入单独交付，仓库只提供哈希。
 
@@ -129,8 +129,7 @@ Base Ref2VA，SP8，1344 × 768，24 fps，124 / 243 帧，Euler 20 步，seed 4
 
 ```bash
 source /usr/local/Ascend/cann-9.1.0/set_env.sh
-git clone https://github.com/yjb767868009/xgen_ops.git ../xgen_ops
-git -C ../xgen_ops checkout --detach 5a32ec0dc29c7a15308c069ae20ffe006ce4b4e8
+git clone --branch v0.7.3 --single-branch https://github.com/yjb767868009/xgen_ops.git ../xgen_ops
 python -m pip install -e ../xgen_ops
 python -m pip install --no-build-isolation --no-deps -e ./x_base -e ./x_diffusers
 XGEN_NPU_META=1 python x_base/tests/test_npu_fusion_meta.py

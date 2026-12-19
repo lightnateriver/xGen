@@ -15,7 +15,7 @@ setup(
     # Compiled fusion libraries belong to the separately installed xgen-ops wheel.
     package_data={"x_base": ["config/*.yaml"]},
     include_package_data=False,
-    extras_require={"npu-fusion": ["xgen-ops==0.1.0"]},
+    extras_require={"npu-fusion": ["xgen-ops==0.7.3"]},
     install_requires=install_requires,
     python_requires='>=3.11',
     classifiers=[

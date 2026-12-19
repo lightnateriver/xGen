@@ -3,19 +3,18 @@
 <a id="xgen-v073"></a>
 ## 在 xGen V0.7.3 中使用 xgen_ops
 
-适用于已经接入独立包的 xGen 代码。模型仍调用 `x_base.operator.npu_fusion`。该层保留 H3 形状检查、快速路径选择和通信调度，按需调用 `xgen_ops`。无需指定八个动态库的路径。切换版本后请新开进程，避免同一进程加载两套同名算子。
+xGen V0.7.3 对应 `xgen-ops==0.7.3`。旧框架 v0.7.1 使用[独立的七库版本](https://github.com/yjb767868009/xgen_ops/tree/v0.7.1)，缺少 F5 和残差归一化量化。两个版本请分开安装。模型仍调用 `x_base.operator.npu_fusion`。该层保留 H3 形状检查、快速路径选择和通信调度，按需调用 `xgen_ops`。无需指定八个动态库的路径。切换版本后请新开进程，避免同一进程加载两套同名算子。
 
 ### 1. 安装算子和框架
 
 从 xGen 根目录执行。先准备 Linux aarch64、CANN Toolkit 与算子包、CMake 3.20 以上、C++17、匹配的 PyTorch、torch_npu 及框架依赖。源码构建需要 setuptools 77.0.3 或更新版本和 wheel。已有同级算子仓时跳过下载，保留所需版本。已安装匹配的算子 wheel 时跳过源码安装。
 
 ```bash
-git clone https://github.com/yjb767868009/xgen_ops.git ../xgen_ops
-git -C ../xgen_ops checkout --detach 5a32ec0dc29c7a15308c069ae20ffe006ce4b4e8
+git clone --branch v0.7.3 --single-branch https://github.com/yjb767868009/xgen_ops.git ../xgen_ops
 source /usr/local/Ascend/cann-9.1.0/set_env.sh
 python -m pip install -e ../xgen_ops
 python -m pip install --no-build-isolation --no-deps -e ./x_base -e ./x_diffusers
-python -c 'import xgen_ops; print(xgen_ops.__file__)'
+python -c 'import xgen_ops; assert xgen_ops.__version__ == "0.7.3"; print(xgen_ops.__file__)'
 ```
 
 算子仓负责原生编译，x_base 安装仅包含 Python 适配层。请移除旧终端中设置的 `XGEN_BUILD_NPU_FUSION=0`，它会跳过独立包的编译。无需加载旧的 `build/xgen-ops-env.sh` 或设置 `H3_*_LIBRARY`。可编辑安装后保留源码目录和构建结果。有卡安装会自动验卡，请预先指定已分配的空闲卡。无卡构建时不挂载设备和宿主驱动。

@@ -17,6 +17,10 @@ def backend():
         ) from exc
     if not hasattr(xgen_ops, "loaded_libraries") or not hasattr(xgen_ops, "loader"):
         raise ImportError("Expected an installed xgen_ops package. Check PYTHONPATH and x_base/NPU_FUSION.md.")
+    installed = getattr(xgen_ops, "__version__", "unversioned")
+    if installed != "0.7.3":
+        raise ImportError(f"xGen V0.7.3 requires xgen-ops==0.7.3, found {installed}. "
+                          "Install the matching wheel or the v0.7.3 checkout and restart Python.")
     return xgen_ops
 
 

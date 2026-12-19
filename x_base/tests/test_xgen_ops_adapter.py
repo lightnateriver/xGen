@@ -17,6 +17,7 @@ finally:
 class AdapterTest(unittest.TestCase):
     def setUp(self):
         self.ops = Mock()
+        self.ops.__version__ = "0.7.3"
         self.f5 = Mock()
         self.ops.quanta2a_ops = self.f5
         self.x = Mock(requires_grad=False, device="npu:0")
@@ -38,6 +39,12 @@ class AdapterTest(unittest.TestCase):
         with patch.dict(sys.modules, xgen_ops=None):
             with self.assertRaisesRegex(ImportError, "pip install"):
                 loader.backend()
+
+    def test_rejects_wrong_package_before_registration(self):
+        self.ops.__version__ = "0.7.1"
+        with self.assertRaisesRegex(ImportError, "xgen-ops==0.7.3"):
+            loader.backend()
+        self.ops.loader.load.assert_not_called()
 
     def test_preflight_and_dispatch_errors(self):
         torch = SimpleNamespace(bfloat16=object(), npu=Mock())

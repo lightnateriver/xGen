@@ -63,7 +63,7 @@ Use a trusted checkpoint. To compare modes, replay the same seed, prompt, images
 
 ## Build from the xGen checkout
 
-Use the target Ascend container. Install [xgen_ops](../x_base/NPU_FUSION.md#xgen-v073) separately for performance mode, built against the Omni worker ABI. The compatible profile can run without it. Set `BUNDLE` to an empty staging directory and source the CANN environment. The [VcLaser v6 build](../x_base/x_base/operator/vc_laser_int8pv/README.md) needs the stock vendor OPP from vc-attention. Supply the gain and bridge libraries from the same vendor build, linked against the target PyTorch and torch_npu. The resulting directory should contain these files.
+Use the target Ascend container. Install [xgen_ops v0.7.3](../x_base/NPU_FUSION.md#xgen-v073) separately for performance mode, built against the Omni worker ABI. The compatible profile can run without it. Set `BUNDLE` to an empty staging directory and source the CANN environment. The [VcLaser v6 build](../x_base/x_base/operator/vc_laser_int8pv/README.md) needs the stock vendor OPP from vc-attention. Supply the gain and bridge libraries from the same vendor build, linked against the target PyTorch and torch_npu. The resulting directory should contain these files.
 
 ```text
 libvc_laser_gain_head_cache.so

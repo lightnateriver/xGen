@@ -22,7 +22,7 @@
 ```text
 工作目录/
 ├── xGen/                 # 本版完整源码，含 tools/install_h3_npu.sh
-├── xgen_ops/             # 固定版本的独立算子仓，也可提供匹配的 wheel
+├── xgen_ops/             # xgen_ops v0.7.3，也可提供匹配的 0.7.3 wheel
 ├── vc-attention.tar      # 固定版本的 Git 源码归档，或使用相邻的 vc-attention/ Git 仓库
 ├── inputs/               # 仅用于基准
 └── weights/base/         # 完整 Diffusers Base，可另设 H3_MODEL
@@ -42,8 +42,7 @@ python -c 'import torch, torch_npu, diffusers, transformers; from diffusers impo
 在联网机器的 xGen 根目录下载算子，然后将同级目录带到离线环境。已有匹配的 wheel 可跳过。使用源码时需要 setuptools 77.0.3 或更新版本及 wheel。
 
 ```bash
-git clone https://github.com/yjb767868009/xgen_ops.git ../xgen_ops
-git -C ../xgen_ops checkout --detach 5a32ec0dc29c7a15308c069ae20ffe006ce4b4e8
+git clone --branch v0.7.3 --single-branch https://github.com/yjb767868009/xgen_ops.git ../xgen_ops
 ```
 
 **已有离线包时直接跳到第 3 节。** 基础 VC 来自 [VC-Attention 0.8.1](https://gitee.com/czf1234/vc-attention/tree/161108e910d86b4db954d5fb18b221ce876e2bed)。xGen 仓内提供 [VcLaser v6 的 Ascend C 覆盖源码](../x_base/x_base/operator/vc_laser_int8pv/)，编译还需要基础 VC 生成的厂商算子目录（stock OPP）、gain 和 bridge。

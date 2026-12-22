@@ -563,9 +563,12 @@ def add_abilities_args(parser: argparse.ArgumentParser):
             "sparse",
             "mxfp4",
             "sparge",
+            "npu_fa",
+            "npu_quant_fa",
+            "npu_bsa",
         ],
         default=None,
-        help="Attention policy: none (base), cudnn (CUDA dense), sage, laser, vc, rainfusion, sparse, mxfp4, sparge. Omitted uses the model recipe.",
+        help="Attention policy: none (base), cudnn (CUDA dense), sage, laser, vc, rainfusion, sparse, mxfp4, sparge, npu_fa, npu_quant_fa, npu_bsa. Omitted uses the model recipe.",
     )
     group.add_argument(
         "--rainfusion_ratio",
@@ -588,9 +591,9 @@ def add_abilities_args(parser: argparse.ArgumentParser):
     )
     group.add_argument(
         "--matmul_quant",
-        choices=["none", "fp8", "int8", "int4", "mxfp4"],
+        choices=["none", "fp8", "int8", "int4", "mxfp8", "mxfp4", "mxfp4_dual"],
         default=None,
-        help="Model Linear quantization policy; omitted uses the model recipe. CUDA H3 FP8 includes main DiT projections and input-refiner FFN. Model rules preserve sensitive layers.",
+        help="Model Linear quantization policy; omitted uses the model recipe. NPU 950DT supports int8, mxfp8, mxfp4, mxfp4_dual. Model rules preserve sensitive layers.",
     )
     group.add_argument(
         "--conv3d_w8a8",

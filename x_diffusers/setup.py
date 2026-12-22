@@ -19,12 +19,16 @@ def load_requirements(req_file: str) -> list:
 
 
 # 通过环境变量选择 torch 版本
+#   X_DIFFUSERS_TORCH_VERSION=213 → requirements.txt,      包名 x_diffusers (PyTorch 2.13 / CANN 9.3)
 #   X_DIFFUSERS_TORCH_VERSION=210 → requirements.txt,      包名 x_diffusers
 #   X_DIFFUSERS_TORCH_VERSION=29  → requirements_29.txt,    包名 x_diffusers
 #   未设置 → 默认 torch 2.10.0
 _torch_version = os.environ.get("X_DIFFUSERS_TORCH_VERSION", "210")
 
-if _torch_version == "210":
+if _torch_version == "213":
+    _req_file = "requirements.txt"
+    _pkg_display = "2.13.0"
+elif _torch_version == "210":
     _req_file = "requirements.txt"
     _pkg_display = "2.10.0"
 elif _torch_version == "29":
@@ -32,7 +36,7 @@ elif _torch_version == "29":
     _pkg_display = "2.9.0"
 else:
     print(f"[ERROR] Unknown X_DIFFUSERS_TORCH_VERSION: {_torch_version}")
-    print(f"  Supported values: 29, 210")
+    print(f"  Supported values: 29, 210, 213")
     sys.exit(1)
 
 install_requires = load_requirements(_req_file)

@@ -171,12 +171,25 @@ class VisionSP:
                 cu, maxlen = m.get_vision_cu_seqlens(grid, kwargs={}), None
             hidden = model.patch_embed(pixels)
             hidden = hidden + (model.pos_embed(indices) * weights[:, :, None]).sum(1 if modern else 0).to(hidden.dtype)
-            rotary = model.rotary_pos_emb(positions).reshape(hidden.shape[0], -1)
-            embedding = torch.cat((rotary, rotary), dim=-1)
             self.metrics['tokens'] += hidden.shape[0]
             pad = set_pad(PAD_KEY, hidden.shape[0], self.group)
-            hidden = self.split(hidden, pad)
-            position = (self.split(embedding.cos(), pad), self.split(embedding.sin(), pad))
+            if modern:
+                import inspect
+                rot_params = inspect.signature(type(model.rotary_pos_emb).forward).parameters
+                if "position_ids" in rot_params:
+                    cos_emb, sin_emb = model.rotary_pos_emb(hidden, positions)
+                    hidden = self.split(hidden, pad)
+                    position = (self.split(cos_emb, pad), self.split(sin_emb, pad))
+                else:
+                    rotary = model.rotary_pos_emb(positions).reshape(hidden.shape[0], -1)
+                    embedding = torch.cat((rotary, rotary), dim=-1)
+                    hidden = self.split(hidden, pad)
+                    position = (self.split(embedding.cos(), pad), self.split(embedding.sin(), pad))
+            else:
+                rotary = model.rotary_pos_emb(positions).reshape(hidden.shape[0], -1)
+                embedding = torch.cat((rotary, rotary), dim=-1)
+                hidden = self.split(hidden, pad)
+                position = (self.split(embedding.cos(), pad), self.split(embedding.sin(), pad))
             deep = []
             for i, block in enumerate(model.blocks):
                 hidden = block(hidden, cu_seqlens=cu, max_seqlen=maxlen, position_embeddings=position)

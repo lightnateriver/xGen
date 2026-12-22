@@ -53,11 +53,12 @@ def get_vector_blocks(device=None) -> int:
                     v = c * 2
             if v <= 0:
                 nm = str(torch.npu.get_device_name(idx)).lower()
-                v = (
-                    48
-                    if any(k in nm for k in ("910b1", "910b2", "910_93", "939", "938", "937", "936"))
-                    else VECTOR_BLOCKS
-                )
+                if any(k in nm for k in ("950", "3510")):
+                    v = 64
+                elif any(k in nm for k in ("910b1", "910b2", "910_93", "939", "938", "937", "936")):
+                    v = 48
+                else:
+                    v = VECTOR_BLOCKS
             v = max(1, min(MAX_VECTOR_BLOCKS, v))
             _VECTOR_BLOCKS_CACHE[idx] = v
             return v

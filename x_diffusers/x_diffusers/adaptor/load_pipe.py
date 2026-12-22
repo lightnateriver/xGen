@@ -235,9 +235,129 @@ def configure_h3_vae_backend(pipe, args, device):
     )
 
 
+def _load_h3_components_random(pipe, args, dtypes, seed: int):
+    """Instantiate exact MiniMax-H3 components from real config.json with deterministic random weights."""
+    from contextlib import contextmanager
+    from diffusers import (
+        AutoencoderKLMiniMaxH3,
+        AutoencoderKLMiniMaxH3Audio,
+        MiniMaxH3Scheduler,
+        MiniMaxH3Transformer3DModel,
+    )
+    from transformers import AutoConfig, AutoProcessor, AutoTokenizer, PreTrainedModel, Qwen3VLForConditionalGeneration
+    from x_base.utils.random_weights import init_module_deterministic
+
+    @contextmanager
+    def _skip_cpu_param_init():
+        """Avoid slow CPU BF16 kaiming_uniform_ on 60B params we immediately overwrite on NPU."""
+        targets = [
+            (torch.nn.Linear, "reset_parameters"),
+            (torch.nn.Embedding, "reset_parameters"),
+            (torch.nn.Conv1d, "reset_parameters"),
+            (torch.nn.Conv2d, "reset_parameters"),
+            (torch.nn.Conv3d, "reset_parameters"),
+            (torch.nn.ConvTranspose1d, "reset_parameters"),
+            (torch.nn.LayerNorm, "reset_parameters"),
+            (torch.nn.GroupNorm, "reset_parameters"),
+            (PreTrainedModel, "_init_weights"),
+        ]
+        if hasattr(torch.nn, "RMSNorm"):
+            targets.append((torch.nn.RMSNorm, "reset_parameters"))
+        saved = []
+        noop = lambda *a, **kw: None
+        for cls, attr in targets:
+            if hasattr(cls, attr):
+                saved.append((cls, attr, getattr(cls, attr)))
+                setattr(cls, attr, noop)
+        try:
+            yield
+        finally:
+            for cls, attr, orig in saved:
+                setattr(cls, attr, orig)
+
+    root = Path(args.pretrained_model_name_or_path)
+    task_type = getattr(args, "task_type", "t2va")
+    default_dtype = dtypes.get("default", torch.bfloat16) if isinstance(dtypes, dict) else dtypes
+    vae_dtype = dtypes.get("vae", default_dtype) if isinstance(dtypes, dict) else default_dtype
+    audio_dtype = dtypes.get("audio_vae", torch.float32) if isinstance(dtypes, dict) else torch.float32
+
+    backend = device_type()
+    gen_dev = torch.device(backend, torch.get_device_module(backend).current_device())
+    rank = dist.get_rank() if dist.is_initialized() else 0
+    t0 = time.perf_counter()
+    if rank == 0:
+        logger.info("XGEN_H3_RANDOM_WEIGHTS_SEED=%d: instantiating MiniMax-H3 (%s) from real configs at %s", seed, task_type, root)
+
+    # 1. Real tokenizer, processor, schedulers (lightweight JSONs already present)
+    tokenizer = AutoTokenizer.from_pretrained(str(root / "tokenizer"), local_files_only=True)
+    processor = AutoProcessor.from_pretrained(str(root / "processor"), local_files_only=True)
+    scheduler = MiniMaxH3Scheduler.from_pretrained(str(root / "scheduler"), local_files_only=True)
+    audio_scheduler = MiniMaxH3Scheduler.from_pretrained(str(root / "audio_scheduler"), local_files_only=True)
+
+    # 2. Text Encoder (Qwen3-VL): build 50 layers directly in default_dtype (avoid FP32 & CPU RNG spike)
+    te_cfg = AutoConfig.from_pretrained(str(root / "text_encoder"), local_files_only=True)
+    te_cfg.text_config.num_hidden_layers = 50
+    te_cfg.dtype = default_dtype
+    prev_dtype = torch.get_default_dtype()
+    with _skip_cpu_param_init():
+        try:
+            torch.set_default_dtype(default_dtype)
+            text_encoder = Qwen3VLForConditionalGeneration(te_cfg)
+        finally:
+            torch.set_default_dtype(prev_dtype)
+    init_module_deterministic(text_encoder, seed, prefix="text_encoder", dtype=default_dtype, gen_device=gen_dev)
+
+    # 3. Video VAE & Audio VAE from real config.json (small modules; keep normal init for weight_norm buffers).
+    # AutoencoderKLMiniMaxH3 keeps encoder/quant_conv/post_quant_conv in FP32 via _keep_in_fp32_modules;
+    # load_minimax_h3_pipe then casts only pipe.vae.decoder to BF16 when not using tiles.
+    vae_cfg = AutoencoderKLMiniMaxH3.load_config(str(root / "vae"))
+    vae = AutoencoderKLMiniMaxH3.from_config(vae_cfg).to(torch.float32)
+    init_module_deterministic(vae, seed, prefix="vae", dtype=torch.float32, gen_device=gen_dev)
+
+    audio_cfg = AutoencoderKLMiniMaxH3Audio.load_config(str(root / "audio_vae"))
+    audio_vae = AutoencoderKLMiniMaxH3Audio.from_config(audio_cfg).to(audio_dtype)
+    init_module_deterministic(audio_vae, seed, prefix="audio_vae", dtype=audio_dtype, gen_device=gen_dev)
+
+    # 4. Transformer (transformer_ref for ref2va, transformer for t2va/fl2va)
+    # Materialize directly on NPU when resident (saves ~64.5 GB x 8 D2H + H2D round-trip).
+    dit_sub = "transformer_ref" if task_type == "ref2va" else "transformer"
+    dit_cfg = MiniMaxH3Transformer3DModel.load_config(str(root / dit_sub))
+    dit_direct_dev = gen_dev if getattr(args, "matmul_quant", "none") == "none" else torch.device("cpu")
+    with _skip_cpu_param_init(), torch.device(dit_direct_dev):
+        try:
+            torch.set_default_dtype(default_dtype)
+            dit = MiniMaxH3Transformer3DModel.from_config(dit_cfg)
+        finally:
+            torch.set_default_dtype(prev_dtype)
+    init_module_deterministic(dit, seed, prefix=dit_sub, dtype=default_dtype, gen_device=gen_dev)
+    if backend == "npu":
+        torch.npu.empty_cache()
+
+    comps = dict(
+        tokenizer=tokenizer,
+        processor=processor,
+        scheduler=scheduler,
+        audio_scheduler=audio_scheduler,
+        text_encoder=text_encoder,
+        vae=vae,
+        audio_vae=audio_vae,
+    )
+    comps[dit_sub] = dit
+    pipe.update_components(**comps)
+    if rank == 0:
+        logger.info("Random-weight MiniMax-H3 initialized deterministically in %.2fs (seed=%d)", time.perf_counter() - t0, seed)
+
+
 def load_h3_components(pipe, args, dtypes, **options):
     """Load all components once, applying only explicit source overrides."""
     from x_diffusers.adaptor.validation import h3_vae_source_key
+    from x_base.utils.random_weights import get_random_weights_seed
+
+    rand_seed = get_random_weights_seed()
+    if rand_seed is not None:
+        _load_h3_components_random(pipe, args, dtypes, rand_seed)
+        pipe._h3_vae_source_key = h3_vae_source_key(args)
+        return
 
     sources = {"default": args.pretrained_model_name_or_path}
     subfolders = {}
@@ -752,14 +872,21 @@ def load_minimax_h3_pipe(args):
     ):
         raise ValueError("H3 NVFP4 requires CUDA BF16 FL2VA without extra quantization, LoRA, AdaLN cache or FSDP")
 
+    local_only = Path(args.pretrained_model_name_or_path).exists()
     if task_type == "ref2va":
         logger.info("building minimax-h3 ref2va modular pipeline...")
-        pipe = ModularPipeline.from_pretrained(args.pretrained_model_name_or_path, workflow="ref2va")
+        pipe = ModularPipeline.from_pretrained(
+            args.pretrained_model_name_or_path, workflow="ref2va", local_files_only=local_only
+        )
     elif getattr(args, "h3_refiner", False):
-        pipe = ModularPipeline.from_pretrained(args.pretrained_model_name_or_path, workflow=task_type)
+        pipe = ModularPipeline.from_pretrained(
+            args.pretrained_model_name_or_path, workflow=task_type, local_files_only=local_only
+        )
     else:
         logger.info("building minimax-h3 t2va/fl2va modular pipeline...")
-        pipe = ModularPipeline.from_pretrained(args.pretrained_model_name_or_path)
+        pipe = ModularPipeline.from_pretrained(
+            args.pretrained_model_name_or_path, local_files_only=local_only
+        )
 
     from x_diffusers.adaptor.load_pipe import configure_h3_reference_image_size as configure_reference_image_size
     configure_reference_image_size(pipe, args)
@@ -1477,12 +1604,12 @@ def _apply_selective_nz_weights(model):
     if model is None:
         return
     import torch_npu
+    from x_base.device import set_ascend_allow_internal_format
     from x_base.operator.matmul import WeightQuantLinearModule
     min_out = int(os.environ.get("H3_MATMUL_NZ_MIN_OUT", "7168"))
-    prev_allow = getattr(torch.npu.config, "allow_internal_format", False)
+    prev_allow = set_ascend_allow_internal_format(True)
     converted = 0
     try:
-        torch.npu.config.allow_internal_format = True
         for name, mod in model.named_modules():
             if isinstance(mod, WeightQuantLinearModule):
                 w = mod.weight
@@ -1492,7 +1619,7 @@ def _apply_selective_nz_weights(model):
                     mod.weight = torch.nn.Parameter(w_nz, requires_grad=False)
                     converted += 1
     finally:
-        torch.npu.config.allow_internal_format = prev_allow
+        set_ascend_allow_internal_format(prev_allow)
     logger.info("H3_MATMUL_NZ=1: converted %d WeightQuantLinearModule weights (out>=%d) to FRACTAL_NZ (29)", converted, min_out)
     return converted
 

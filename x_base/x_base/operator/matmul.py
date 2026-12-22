@@ -32,6 +32,9 @@ except ImportError:
 
 logging.basicConfig(level=logging.INFO)
 
+# Ascend npu_quant_matmul hardware/operator output-feature cap (H3 adaln_proj is 96768 > 65535).
+NPU_QUANT_MATMUL_MAX_OUT_FEATURES = 65535
+
 
 class WeightQuantLinearModule(nn.Module):
     def __init__(self, weight, bias, name=None):
@@ -166,6 +169,18 @@ def enable_weight_quant_linear(
         if not hasattr(layer, 'weight') or layer.weight is None:
             continue
 
+        # Guard against NPU quant_matmul out_features limit (e.g. H3 adaln_proj 96768 > 65535)
+        if (device_type() == "npu"
+                and getattr(layer, "weight", None) is not None
+                and layer.weight.ndim == 2
+                and layer.weight.shape[0] > NPU_QUANT_MATMUL_MAX_OUT_FEATURES):
+            if rank == 0:
+                logging.getLogger("matmul").info(
+                    "Skipping NPU quant for %s: out_features=%d exceeds limit %d",
+                    name, layer.weight.shape[0], NPU_QUANT_MATMUL_MAX_OUT_FEATURES,
+                )
+            continue
+
         # undo lora rename operation
         clean_name = name.replace(".base_layer", "")
 
@@ -180,7 +195,8 @@ def enable_weight_quant_linear(
             del layer.bias
 
         # 选择量化模块类型
-        if 'w4a4' in dtype and quant_config.should_use_w4a4(name):
+        should_w4a4 = getattr(quant_config, "should_use_w4a4", None)
+        if 'w4a4' in dtype and callable(should_w4a4) and should_w4a4(name):
             quant_module = WeightQuantLinearModule_w4a4(weight_cpu.npu(), bias_cpu, name)
         else:
             quant_module = WeightQuantLinearModule(weight_cpu.npu(), bias_cpu, name)

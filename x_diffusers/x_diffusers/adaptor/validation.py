@@ -473,7 +473,7 @@ def resolve_h3_quantization(args, backend):
                      and getattr(args, "atten", "none") in ("none", "sage", "cudnn")
                      and getattr(args, "dtype", "bf16") == "bf16"
                      and getattr(args, "phaa_num", 0) is not None and not legacy else "none")
-    if requested not in ("none", "fp8", "int8", "int4", "mxfp4"):
+    if requested not in ("none", "fp8", "int8", "int4", "mxfp8", "mxfp4", "mxfp4_dual"):
         raise ValueError("Unknown matmul_quant policy")
     if requested == "fp8" and (backend != "cuda" or getattr(args, "model", None) != "MiniMax-H3"):
         raise ValueError("matmul_quant=fp8 requires CUDA MiniMax-H3")

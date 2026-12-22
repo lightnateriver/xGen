@@ -895,10 +895,10 @@ class H3StreamDecoder:
                 _install_vae_vit_opt(vae.decoder, self.device)
             if self.device.type == "npu" and fp16_linears and os.environ.get("H3_VAE_BATCH_TILES", "0") == "1":
                 import torch_npu
-                prev_allow = getattr(torch.npu.config, "allow_internal_format", False)
+                from x_base.device import set_ascend_allow_internal_format
+                prev_allow = set_ascend_allow_internal_format(True)
                 nz_cnt = 0
                 try:
-                    torch.npu.config.allow_internal_format = True
                     for m in vae.decoder.modules():
                         if isinstance(m, torch.nn.Linear) and m.weight.dtype == torch.float16:
                             m.weight = torch.nn.Parameter(
@@ -907,7 +907,7 @@ class H3StreamDecoder:
                             )
                             nz_cnt += 1
                 finally:
-                    torch.npu.config.allow_internal_format = prev_allow
+                    set_ascend_allow_internal_format(prev_allow)
                 logger.info("H3_VAE_BATCH_TILES=1: converted %d FP16 decoder Linear weights to FRACTAL_NZ on %s", nz_cnt, self.device)
             self.group = None
             logger.info("H3_VAE_DECODER_RESIDENT=1: keeping video VAE decoder resident on %s", self.device)

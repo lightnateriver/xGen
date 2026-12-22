@@ -1,6 +1,7 @@
+import logging
 import os
 import torch
-from x_base.device import device_type
+from x_base.device import device_type, is_ascend_950, set_ascend_allow_internal_format
 
 if device_type() == "npu":
     import torch_npu
@@ -8,6 +9,8 @@ if device_type() == "npu":
 import torch.distributed as dist
 
 from x_base.cfg_parallelism.utils import init_CFG_Parallel
+
+logger = logging.getLogger("infer")
 
 
 def init_env():
@@ -20,15 +23,22 @@ def init_env():
         torch.set_num_threads(24)
         dist.init_process_group(backend="nccl", init_method="env://")
         return
-    torch.npu.config.allow_internal_format = False
-    torch.npu.set_compile_mode(jit_compile=False)
 
     local_rank = int(os.getenv('RANK', 0))
     world_size = int(os.getenv('WORLD_SIZE', 1))
+    torch_npu.npu.set_device(local_rank)
+
+    # Ascend 950 / A5 split-domain UB guard: HCCL_NPU_SOCKET_PORT_RANGE=auto
+    # triggers EI0006 timeout in HcclBroadcast across dual UB domains.
+    if is_ascend_950() and os.environ.get("HCCL_NPU_SOCKET_PORT_RANGE", "").lower() == "auto":
+        logger.warning("Ascend 950 detected: unsetting HCCL_NPU_SOCKET_PORT_RANGE=auto to avoid UB EI0006")
+        os.environ.pop("HCCL_NPU_SOCKET_PORT_RANGE", None)
+
+    set_ascend_allow_internal_format(False)
+    torch.npu.set_compile_mode(jit_compile=False)
 
     torch.set_num_threads(24)
     dist.init_process_group(backend='nccl', init_method='env://', world_size=world_size, rank=local_rank)
-    torch_npu.npu.set_device(local_rank)
 
 
 def init_cfg_env(cfg_parallel_size):

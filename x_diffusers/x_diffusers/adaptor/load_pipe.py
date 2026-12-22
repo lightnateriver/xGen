@@ -319,11 +319,10 @@ def _load_h3_components_random(pipe, args, dtypes, seed: int):
     init_module_deterministic(audio_vae, seed, prefix="audio_vae", dtype=audio_dtype, gen_device=gen_dev)
 
     # 4. Transformer (transformer_ref for ref2va, transformer for t2va/fl2va)
-    # Materialize directly on NPU when resident (saves ~64.5 GB x 8 D2H + H2D round-trip).
+    # Materialize directly on NPU (fits in 96 GiB 950 DT HBM and avoids ~64.5 GB x 8 D2H/H2D).
     dit_sub = "transformer_ref" if task_type == "ref2va" else "transformer"
     dit_cfg = MiniMaxH3Transformer3DModel.load_config(str(root / dit_sub))
-    dit_direct_dev = gen_dev if getattr(args, "matmul_quant", "none") == "none" else torch.device("cpu")
-    with _skip_cpu_param_init(), torch.device(dit_direct_dev):
+    with _skip_cpu_param_init(), torch.device(gen_dev):
         try:
             torch.set_default_dtype(default_dtype)
             dit = MiniMaxH3Transformer3DModel.from_config(dit_cfg)

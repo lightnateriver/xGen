@@ -100,6 +100,9 @@ class AttentionManager:
         self.is_sparse_attention = False
         self.is_vc_attention = False
         self._vc_backend = None
+        self.is_npu_fa_attention = False
+        self.is_npu_quant_fa_attention = False
+        self.is_npu_bsa_attention = False
 
         # rainfusion
         self.is_rainfusion_attention = False
@@ -117,6 +120,9 @@ class AttentionManager:
             "sparse": "enable_sparse_attention",
             "mxfp4": "enable_mxfp4_attention",
             "vc": "enable_vc_attention",
+            "npu_fa": "enable_npu_fa_attention",
+            "npu_quant_fa": "enable_npu_quant_fa_attention",
+            "npu_bsa": "enable_npu_bsa_attention",
         }
         enable = getattr(self, methods.get(backend, ""), None)
         if backend != "none" and enable is None:
@@ -135,6 +141,15 @@ class AttentionManager:
             self._vc_backend = VCAttention()
         self._vc_backend.initialize()
         self.is_vc_attention = True
+
+    def enable_npu_fa_attention(self):
+        self.is_npu_fa_attention = True
+
+    def enable_npu_quant_fa_attention(self):
+        self.is_npu_quant_fa_attention = True
+
+    def enable_npu_bsa_attention(self):
+        self.is_npu_bsa_attention = True
 
     def enable_rainfusion_attention(self):
         self.is_rainfusion_attention = True
@@ -384,6 +399,29 @@ class AttentionManager:
                     ))
                 return output
             return self.cuda_attention(query, key, value, **kwargs)
+        if self.is_npu_fa_attention:
+            from .npu_950.attention_950 import npu950_fusion_attention
+
+            return npu950_fusion_attention(
+                query, key, value, attn_mask=attn_mask, dropout_p=dropout_p,
+                is_causal=is_causal, scale=scale,
+            )
+        if self.is_npu_quant_fa_attention:
+            from .npu_950.attention_950 import npu950_quant_fusion_attention
+
+            return npu950_quant_fusion_attention(
+                query, key, value, attn_mask=attn_mask, dropout_p=dropout_p,
+                is_causal=is_causal, scale=scale,
+            )
+        if self.is_npu_bsa_attention:
+            from .npu_950.attention_950 import npu950_block_sparse_attention
+
+            return npu950_block_sparse_attention(
+                query, key, value, attn_mask=attn_mask, dropout_p=dropout_p,
+                is_causal=is_causal, scale=scale,
+                used_len=self.rf_used_len,
+                t_idx=self.t_idx,
+            )
         if self.is_vc_attention:
             return self._vc_backend(query, key, value, fallback=base_attention_infer,
                                     attn_mask=attn_mask, dropout_p=dropout_p,

@@ -133,6 +133,55 @@ def _h3_project_qkv(attn, value):
             model._h3_fusion_diagnostics.hit("shared_qkv", f"shape={tuple(value.shape)}")
         return result
     if not _h3_enabled(model, "shared_qkv"):
+        if os.environ.get("XGEN_950_SHARED_QKV", "0") != "1":
+            return None
+        layers = [getattr(attn, name, None) for name in ("to_q", "to_k", "to_v")]
+        if (attn.training or getattr(attn, "fused_projections", False)
+                or value.ndim != 3 or value.device.type not in ("npu", "privateuseone")):
+            return None
+        import torch_npu
+        from x_base.operator.matmul import WeightQuantLinearModule
+        from x_base.operator.npu_950.quant_linear_950 import (
+            Mxfp4DualScaleLinearModule950,
+            Mxfp4LinearModule950,
+            Mxfp8LinearModule950,
+        )
+        ori_shape = value.shape
+        ori_dtype = value.dtype
+        x2d = value.reshape(-1, ori_shape[-1])
+        if x2d.dtype not in (torch.bfloat16, torch.float16):
+            x2d = x2d.to(torch.bfloat16)
+            ori_dtype = torch.bfloat16
+        if all(isinstance(l, Mxfp8LinearModule950) for l in layers):
+            xq, xs = torch_npu.npu_dynamic_mx_quant(x2d, dst_type=torch_npu.float8_e4m3fn)
+            return tuple(l.forward_quantized(xq, xs, ori_shape, ori_dtype) for l in layers)
+        if all(isinstance(l, Mxfp4LinearModule950) for l in layers):
+            l0 = layers[0]
+            if all(l.w4a8 == l0.w4a8 and l.scale_alg == l0.scale_alg for l in layers):
+                if l0.w4a8:
+                    xq, xs = torch_npu.npu_dynamic_mx_quant(
+                        x2d, dst_type=torch_npu.float8_e4m3fn, axis=-1, block_size=32, round_mode="rint", scale_alg=0
+                    )
+                else:
+                    kw = {"dst_type_max": 7.25} if l0.scale_alg == 2 else {}
+                    xq, xs = torch_npu.npu_dynamic_mx_quant(
+                        x2d, dst_type=torch_npu.float4_e2m1fn_x2, axis=-1, block_size=32,
+                        round_mode="rint", scale_alg=l0.scale_alg, **kw
+                    )
+                return tuple(l.forward_quantized(xq, xs, ori_shape, ori_dtype) for l in layers)
+        if all(isinstance(l, Mxfp4DualScaleLinearModule950) for l in layers):
+            xq, sl0, sl1 = torch_npu.npu_dynamic_dual_level_mx_quant(x2d, smooth_scale=layers[0].mul_scale.to(x2d.dtype))
+            return tuple(l.forward_quantized(xq, sl0, sl1, ori_shape, ori_dtype) for l in layers)
+        if all(isinstance(l, WeightQuantLinearModule) for l in layers):
+            xq, xs = torch_npu.npu_dynamic_quant(x2d)
+            out_list = []
+            for l in layers:
+                o = torch_npu.npu_quant_matmul(
+                    xq, l.weight.t(), l.antiquant_scale, bias=l.bias,
+                    pertoken_scale=xs, output_dtype=ori_dtype,
+                )
+                out_list.append(o.reshape(*ori_shape[:-1], -1))
+            return tuple(out_list)
         return None
     layers = [getattr(attn, name, None) for name in ("to_q", "to_k", "to_v")]
     valid = (not attn.training and not getattr(attn, "fused_projections", False)
@@ -1381,6 +1430,56 @@ def configure_execution_defaults(model, options: H3ExecutionOptions):
                 main_attention, actual_refiner_attention)
     if options.h3_cuda_refiner_ff_chunk_size and not hasattr(model, "_h3_refiner_ff_chunking"):
         install_ff_chunking(model, options.h3_cuda_refiner_ff_chunk_size)
+    if options.backend == "npu":
+        _install_npu950_dit_fusions(model)
+
+
+def _npu950_dit_block(self, hidden_states, temb, adaln_indices, rotary_emb, attention_mask=None):
+    if torch.is_grad_enabled():
+        return self._h3_npu950_orig_forward(hidden_states, temb, adaln_indices, rotary_emb, attention_mask)
+    from x_base.operator.npu_950.indexed_modulation_950 import (
+        indexed_gate_950,
+        indexed_gate_rms_norm_scale_shift_950,
+        rms_norm_indexed_scale_shift_950,
+    )
+
+    shift_attn, scale_attn, gate_attn, shift_ff, scale_ff, gate_ff = self.adaln_proj(temb)
+    normed = rms_norm_indexed_scale_shift_950(hidden_states, self.norm1, shift_attn, scale_attn, adaln_indices)
+    attn_out = self.attn(normed, rotary_emb, attention_mask)
+    residual, normed_ff = indexed_gate_rms_norm_scale_shift_950(
+        hidden_states, gate_attn, attn_out, self.norm2, shift_ff, scale_ff, adaln_indices
+    )
+    ff_out = self.ff(normed_ff)
+    return indexed_gate_950(residual, gate_ff, ff_out, adaln_indices)
+
+
+def _install_npu950_dit_fusions(model):
+    """Opt-in Ascend 950 DT lossless DiT operator fusions (controlled via XGEN_950_* env vars)."""
+    from types import MethodType
+    from x_base.device import is_ascend_950
+
+    if not is_ascend_950():
+        return
+    if os.environ.get("XGEN_950_ROPE_CACHE", "0") == "1":
+        model._h3_rope_table_enabled = True
+        logger.info("[NPU950] Enabled request-scoped H3 RoPE table caching")
+    if os.environ.get("XGEN_950_SWIGLU_MX_QUANT", "0") == "1" and not getattr(model, "_h3_npu950_swiglu_mx", False):
+        from x_base.operator.npu_950.swiglu_950 import install_npu950_swiglu_mx_quant
+
+        count = install_npu950_swiglu_mx_quant(model)
+        model._h3_npu950_swiglu_mx = count > 0
+    elif os.environ.get("XGEN_950_SWIGLU", "0") == "1" and not getattr(model, "_h3_npu950_swiglu", False):
+        from x_base.operator.npu_950.swiglu_950 import install_npu950_fused_swiglu
+
+        count = install_npu950_fused_swiglu(model)
+        model._h3_npu950_swiglu = count > 0
+    if os.environ.get("XGEN_950_MODULATION", "0") == "1" and not getattr(model, "_h3_npu950_modulation", False):
+        for block in model.transformer_blocks:
+            block._h3_npu950_orig_forward = block.forward
+            block.forward = MethodType(_npu950_dit_block, block)
+        model._h3_npu950_modulation = True
+        logger.info("[NPU950] Enabled 3-tile Triton-Ascend fused RMSNorm/AdaLN/Gate-Residual on %d blocks",
+                    len(model.transformer_blocks))
 
 
 def create_attention_backend(backend):
@@ -2311,6 +2410,12 @@ class AscendMiniMaxH3AttnProcessor(SP8Attention):
             normalized = try_h3_qk_rms(
                 query, key, attn.norm_q, attn.norm_k, rotary_emb if fused_rope else None,
             )
+        elif os.environ.get("XGEN_950_QK_ROPE_FUSED", "0") == "1":
+            from x_base.operator.npu_950.rope_950 import try_npu950_qk_rms_rope
+
+            normalized = try_npu950_qk_rms_rope(query, key, attn.norm_q, attn.norm_k, rotary_emb)
+            if normalized is not None:
+                fused_rope = True
         if normalized is None:
             query, key = attn.norm_q(query), attn.norm_k(key)
         else:

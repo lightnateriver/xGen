@@ -286,6 +286,7 @@ def main():
     bench_args, xgen_extra = parser.parse_known_args()
 
     os.environ.setdefault("XGEN_DEVICE", "npu")
+    os.environ.setdefault("TORCH_NPU_DEVICE_CAPABILITY", "8,0")
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ["XGEN_H3_RANDOM_WEIGHTS_SEED"] = str(bench_args.random_seed)
     os.environ.setdefault("HCCL_DETERMINISTIC", "true")

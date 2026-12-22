@@ -104,12 +104,13 @@ class AttentionManager:
         self.is_npu_quant_fa_attention = False
         self.is_npu_bsa_attention = False
 
-        # rainfusion
+        # rainfusion / npu_bsa metadata
         self.is_rainfusion_attention = False
         self.rf_grid_size = None
         self.rf_skip_timesteps = 0
         self.rf_sparsity = 0.64
         self.rf_used_len = None  # meaningful seq len (without SP padding); None = use Sq
+        self.bsa_prefix_len = 0  # dense multimodal prefix tokens [text | ref | audio]
         self.t_idx = -1
 
     def configure_npu_attention(self, backend):
@@ -420,6 +421,7 @@ class AttentionManager:
                 query, key, value, attn_mask=attn_mask, dropout_p=dropout_p,
                 is_causal=is_causal, scale=scale,
                 used_len=self.rf_used_len,
+                prefix_len=self.bsa_prefix_len,
                 t_idx=self.t_idx,
             )
         if self.is_vc_attention:

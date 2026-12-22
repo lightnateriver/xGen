@@ -3356,10 +3356,15 @@ def _mmh3_forward_with_sp(
         if getattr(self, '_h3_shared_sequence_exchange', None) is not None:
             rotary_emb = shared_rotary
     # Publish the meaningful sequence length (without SP padding) so that
-    # RainFusion sparse attention can slice off the zero-padding rows before
-    # dispatching to the rf_v2 kernel and pad the output back afterwards.
-    if attention_manager.is_rainfusion_attention:
+    # RainFusion / Ascend 950 BSA sparse attention can slice off zero-padding
+    # rows and keep the multimodal [text | ref | audio] prefix 100% dense.
+    if attention_manager.is_rainfusion_attention or attention_manager.is_npu_bsa_attention:
         attention_manager.set_rainfusion_seq_len(sequence_length)
+        if attention_manager.is_npu_bsa_attention:
+            # Target video tokens live at the tail; protect text + audio + ref tokens as dense prefix.
+            # text_indices + audio_indices are always non-target-video; ref video tokens precede target video.
+            non_vid = int(text_indices.shape[0]) + int(audio_indices.shape[0])
+            attention_manager.bsa_prefix_len = max(non_vid, 0)
 
     # Set _block_idx for AdaLN cache lookup & hybrid INT8-PV step/layer policy (zero NPU sync)
     _cur_key = getattr(_adaln_cache, "_current_key", None) if _adaln_cache is not None else None

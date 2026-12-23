@@ -1,0 +1,1611 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ascend 950 DT 硬件解析与 xGen 优化全链路复盘</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-tint: #f1f5f9;
+    --ink: #0f172a;
+    --ink-muted: #475569;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --accent: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --gain: #0f766e;
+    --gain-soft: #f0fdfa;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    --fail: #b91c1c;
+    --fail-soft: #fef2f2;
+    --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+    --fs-h2: 1.5rem;
+    --fs-body: 0.9375rem;
+    --fs-sm: 0.8125rem;
+    --radius: 8px;
+    --maxw: 1240px;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; overflow-x: clip; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: var(--fs-body);
+    line-height: 1.65;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  /* Single-line compact sticky navigation */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: var(--maxw);
+    margin: 0 auto;
+    padding: 0 24px;
+    height: 58px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+  }
+  .brand {
+    font-size: 1.0625rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .nav-links::-webkit-scrollbar { display: none; }
+  .nav-links a {
+    color: var(--ink-muted);
+    text-decoration: none;
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    padding: 4px 0;
+    border-bottom: 2px solid transparent;
+    transition: color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .nav-links a:hover, .nav-links a:focus-visible {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    outline: none;
+  }
+
+  .container {
+    max-width: var(--maxw);
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+
+  /* Opening technical masthead: immediate content, zero bloated marketing hero */
+  .masthead {
+    padding: 36px 0 28px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .masthead h1 {
+    margin: 0 0 10px;
+    font-size: clamp(1.85rem, 3vw, 2.55rem);
+    font-weight: 800;
+    line-height: 1.18;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+  }
+  .masthead-sub {
+    margin: 0 0 24px;
+    max-width: 68ch;
+    color: var(--ink-muted);
+    font-size: var(--fs-body);
+  }
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg);
+    overflow: hidden;
+  }
+  .summary-cell {
+    padding: 16px 20px;
+    border-right: 1px solid var(--border);
+  }
+  .summary-cell:last-child { border-right: none; }
+  .summary-label {
+    font-size: var(--fs-sm);
+    color: var(--ink-muted);
+    margin-bottom: 4px;
+  }
+  .summary-value {
+    font-size: 1.5rem;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+    line-height: 1.25;
+  }
+  .summary-value.is-accent { color: var(--accent); }
+  .summary-value.is-gain { color: var(--gain); }
+  .summary-note {
+    margin-top: 4px;
+    font-size: var(--fs-sm);
+    color: var(--ink-muted);
+  }
+
+  section.block {
+    padding: 44px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  section.block:last-of-type { border-bottom: none; }
+
+  .section-head {
+    margin-bottom: 24px;
+  }
+  .section-head h2 {
+    margin: 0 0 8px;
+    font-size: var(--fs-h2);
+    font-weight: 750;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .section-head p {
+    margin: 0;
+    max-width: 72ch;
+    color: var(--ink-muted);
+    font-size: var(--fs-body);
+  }
+
+  h3 {
+    margin: 0 0 10px;
+    font-size: var(--fs-body);
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  /* Connected segmented control (non-button cluster) */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 16px;
+  }
+  .segmented {
+    display: inline-flex;
+    flex-wrap: wrap;
+    background: var(--surface-tint);
+    padding: 3px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+  }
+  .segmented button {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    font-family: var(--font-sans);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    padding: 7px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .segmented button:hover { color: var(--ink); }
+  .segmented button.active {
+    background: var(--surface);
+    color: var(--accent);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+  .segmented button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .primary-action {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .primary-action:hover, .primary-action:focus-visible {
+    border-color: var(--accent);
+    color: var(--accent);
+    outline: none;
+  }
+
+  /* Interactive SVG Architecture Stage */
+  .svg-stage {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .svg-subbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    background: var(--surface-tint);
+    border-bottom: 1px solid var(--border);
+    font-size: var(--fs-sm);
+    color: var(--ink-muted);
+  }
+  .svg-canvas-wrap {
+    padding: 20px 16px;
+    overflow-x: auto;
+    background: #ffffff;
+    display: flex;
+    justify-content: center;
+  }
+  .svg-canvas-wrap svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+  .svg-canvas-wrap .flow-node {
+    cursor: pointer;
+    transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .svg-canvas-wrap .flow-node:hover rect,
+  .svg-canvas-wrap .flow-node:hover circle {
+    stroke-width: 2.3;
+  }
+  .svg-canvas-wrap .flow-node.is-selected rect,
+  .svg-canvas-wrap .flow-node.is-selected circle {
+    stroke: #1d4ed8;
+    stroke-width: 2.6;
+  }
+
+  .inspector-bar {
+    padding: 16px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    display: grid;
+    grid-template-columns: 260px 1fr;
+    gap: 16px 24px;
+    align-items: start;
+  }
+  .inspector-title {
+    font-weight: 700;
+    color: var(--ink);
+    font-size: var(--fs-body);
+  }
+  .inspector-spec {
+    margin-top: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-sm);
+    color: var(--accent);
+  }
+  .inspector-desc {
+    margin: 0;
+    font-size: var(--fs-body);
+    color: var(--ink-muted);
+  }
+
+  /* Hardware basics asymmetric editorial layout (no nested card cages) */
+  .hw-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 32px;
+    align-items: start;
+  }
+  .hw-grid > *, .dual-split > *, .affinity-grid > *, .inspector-bar > *, .svg-stage {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .hw-table-wrap, .table-wrap {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: var(--fs-sm);
+  }
+  thead th {
+    background: var(--surface-tint);
+    color: var(--ink);
+    font-weight: 700;
+    padding: 10px 10px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  tbody td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+    color: var(--ink);
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: #f8fafc; }
+  td.num, th.num { text-align: right; font-family: var(--font-mono); white-space: nowrap; }
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    background: var(--surface-tint);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--ink);
+  }
+
+  /* Semantic status cells strictly inside data tables */
+  .status {
+    display: inline-block;
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .status-gain { background: var(--gain-soft); color: var(--gain); border: 1px solid #99f6e4; }
+  .status-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid #fde68a; }
+  .status-fail { background: var(--fail-soft); color: var(--fail); border: 1px solid #fecaca; }
+  .status-base { background: var(--surface-tint); color: var(--ink-muted); border: 1px solid var(--border-strong); }
+
+  /* Stacked waterfall timeline chart */
+  .chart-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px 22px;
+    margin-bottom: 24px;
+  }
+  .chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    margin-bottom: 16px;
+    font-size: var(--fs-sm);
+    color: var(--ink-muted);
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 185px 1fr 148px;
+    gap: 14px;
+    align-items: center;
+    padding: 7px 0;
+    border-bottom: 1px solid #f1f5f9;
+  }
+  .bar-row:last-child { border-bottom: none; }
+  .bar-label {
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .bar-sub {
+    display: block;
+    font-weight: 400;
+    color: var(--ink-muted);
+    font-size: 0.75rem;
+  }
+  .bar-track {
+    height: 22px;
+    background: #f1f5f9;
+    border-radius: 4px;
+    display: flex;
+    overflow: hidden;
+  }
+  .bar-seg {
+    height: 100%;
+    transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .bar-meta {
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: var(--fs-sm);
+    color: var(--ink);
+  }
+  .bar-meta span { color: var(--gain); font-weight: 700; margin-left: 6px; }
+  .bar-meta span.is-slow { color: var(--fail); }
+
+  /* Two-column editorial split for Good vs Bad */
+  .dual-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 28px;
+    align-items: start;
+  }
+  .panel-column {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 24px;
+  }
+  .panel-column.is-gain { border-top: 3px solid var(--gain); }
+  .panel-column.is-fail { border-top: 3px solid var(--fail); }
+  .finding-list {
+    list-style: none;
+    margin: 14px 0 0;
+    padding: 0;
+  }
+  .finding-list li {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .finding-list li:last-child { border-bottom: none; padding-bottom: 0; }
+  .finding-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 4px;
+  }
+  .finding-name {
+    font-weight: 700;
+    color: var(--ink);
+    font-size: var(--fs-body);
+  }
+  .finding-metric {
+    font-family: var(--font-mono);
+    font-size: var(--fs-sm);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .finding-metric.pos { color: var(--gain); }
+  .finding-metric.neg { color: var(--fail); }
+  .finding-metric.mid { color: var(--warn); }
+  .finding-body {
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: var(--fs-body);
+  }
+
+  /* Hardware affinity playbook list */
+  .affinity-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px 32px;
+  }
+  .affinity-item {
+    padding: 18px 0;
+    border-top: 2px solid var(--ink);
+  }
+  .affinity-item h3 {
+    margin-bottom: 8px;
+    font-size: var(--fs-body);
+    color: var(--ink);
+  }
+  .affinity-item p {
+    margin: 0 0 8px;
+    color: var(--ink-muted);
+    font-size: var(--fs-body);
+  }
+  .affinity-item .rule-line {
+    font-family: var(--font-mono);
+    font-size: var(--fs-sm);
+    color: var(--accent);
+    margin: 0;
+  }
+
+  .callout-note {
+    margin-top: 18px;
+    padding: 14px 18px;
+    background: var(--accent-soft);
+    border-left: 3px solid var(--accent);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    font-size: var(--fs-body);
+    color: var(--ink);
+  }
+
+  footer {
+    padding: 28px 0 40px;
+    color: var(--ink-muted);
+    font-size: var(--fs-sm);
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  @media (max-width: 960px) {
+    .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .summary-cell:nth-child(2) { border-right: none; }
+    .summary-cell:nth-child(1), .summary-cell:nth-child(2) { border-bottom: 1px solid var(--border); }
+    .hw-grid, .dual-split, .affinity-grid, .inspector-bar { grid-template-columns: 1fr; }
+    .bar-row { grid-template-columns: 140px 1fr 124px; }
+  }
+  @media (max-width: 600px) {
+    .topbar-inner { padding: 10px 16px; height: auto; flex-direction: column; align-items: flex-start; gap: 8px; }
+    .nav-links { width: 100%; gap: 14px; }
+    .container { padding: 0 16px; }
+    .masthead { padding: 24px 0 20px; }
+    .masthead h1 { font-size: 1.55rem; }
+    .summary-grid { grid-template-columns: 1fr; }
+    .summary-cell { border-right: none; border-bottom: 1px solid var(--border); }
+    .summary-cell:last-child { border-bottom: none; }
+    .bar-row { grid-template-columns: 1fr; gap: 6px; }
+    .bar-meta { text-align: left; }
+    .svg-canvas-wrap { justify-content: flex-start; }
+    .svg-canvas-wrap svg { min-width: 720px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#top">Ascend 950 DT 优化复盘与硬件指南</a>
+    <nav class="nav-links" aria-label="页面导航">
+      <a href="#diagrams">原理 SVG 图</a>
+      <a href="#hardware">950 硬件科普</a>
+      <a href="#benchmarks">18 组实测对比</a>
+      <a href="#good-vs-bad">正负优化对照</a>
+      <a href="#affinity">硬件亲和与算子法则</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <div class="masthead">
+    <div class="container">
+      <h1>Ascend 950 DT 多模态扩散全链路优化与硬件解剖</h1>
+      <p class="masthead-sub">
+        基于 8× Ascend 950 DT（Ascend950DT_9582，CANN 9.3.0.P253，PyTorch 2.13，triton-ascend 3.6.0）的 768p 124 帧 SP=8 20-step 实测复盘。严格排除扩散 Cache 与 LiteVAE，完整呈现所有正向提速、无收益与负优化踩坑、底层 SVG 数据流原理，以及 950 硬件亲和开发准则。
+      </p>
+      <div class="summary-grid" role="region" aria-label="核心实测汇总">
+        <div class="summary-cell">
+          <div class="summary-label">端到端加速（SP=8 / 20-step）</div>
+          <div class="summary-value is-accent">41.72 s → 12.33 s</div>
+          <div class="summary-note">累计 3.38×（-70.5%），无 Cache 无 LiteVAE</div>
+        </div>
+        <div class="summary-cell">
+          <div class="summary-label">单步 DiT 去噪中位延迟</div>
+          <div class="summary-value is-gain">1400.7 → 468.7 ms</div>
+          <div class="summary-note">DiT 20 步累计 2.98×，MXFP4 UOS + BSA 70%</div>
+        </div>
+        <div class="summary-cell">
+          <div class="summary-label">单卡峰值 HBM 显存压缩</div>
+          <div class="summary-value">69.8 → 42.0 GiB</div>
+          <div class="summary-note">Alloc 净省 27.8 GiB，96 GiB 卡可常驻大文本塔</div>
+        </div>
+        <div class="summary-cell">
+          <div class="summary-label">1,000 层量化 Attention 精度</div>
+          <div class="summary-value is-gain">-0.017 dB</div>
+          <div class="summary-note">K/V-Smooth + 7-bit INT8-PV（73.51 → 73.50 dB）</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SECTION 1: INTERACTIVE SVG DIAGRAMS -->
+  <section id="diagrams" class="block">
+    <div class="container">
+      <div class="section-head">
+        <h2>四大核心原理与硬件数据流 SVG 图</h2>
+        <p>所有图示严格采用自底向上或分层正交数据流绘制。点击任意算子方块可在下方检视器查看精确张量形态、实测收益与踩坑原因，并支持一键导出当前视图为独立论文级 SVG 文件。</p>
+      </div>
+
+      <div class="toolbar">
+        <div class="segmented" role="tablist" aria-label="选择原理 SVG 图">
+          <button type="button" role="tab" class="active" data-diagram="hw">950 DT 硬件微架构</button>
+          <button type="button" role="tab" data-diagram="dit">单层 DiT 优化前后数据流</button>
+          <button type="button" role="tab" data-diagram="bsa">原生块稀疏 BSA 掩码拓扑</button>
+          <button type="button" role="tab" data-diagram="qattn">近无损 MXFP8/INT8-PV 与 GM 墙</button>
+        </div>
+        <button type="button" class="primary-action" id="exportSvgBtn">导出当前 SVG</button>
+      </div>
+
+      <div class="svg-stage">
+        <div class="svg-subbar">
+          <span id="diagramCaption">展示 Ascend 950 DT 32 AIC + 64 AIV 达芬奇计算架构、强制 ND 显存路径及与 910B3 的跨代差异。</span>
+          <div class="segmented" id="ditModeWrap" style="display:none;" aria-label="切换 DiT 变体">
+            <button type="button" class="active" data-ditmode="base">S0 纯 BF16 基线</button>
+            <button type="button" data-ditmode="fast">S3_2b 速度冠军（MXFP4+BSA）</button>
+            <button type="button" data-ditmode="mxfp8">S2_2b 全 MXFP8（swiglu_mx）</button>
+          </div>
+        </div>
+        <div class="svg-canvas-wrap" id="svgHost"></div>
+        <div class="inspector-bar" aria-live="polite">
+          <div>
+            <div class="inspector-title" id="inspTitle">点击上方任意节点查看详细原理</div>
+            <div class="inspector-spec" id="inspSpec">Ascend950DT_9582 · CANN 9.3.0.P253</div>
+          </div>
+          <p class="inspector-desc" id="inspDesc">每个节点均绑定昨晚 8×950 DT 实测数据、张量布局约束与正负优化根因。建议按 硬件架构 → 单层 DiT → 块稀疏 BSA → 量化 Attention 顺序浏览。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: 950 HARDWARE BASICS -->
+  <section id="hardware" class="block">
+    <div class="container">
+      <div class="section-head">
+        <h2>零基础读懂 Ascend 950 DT 硬件基础与实测特性</h2>
+        <p>如果你平时更熟悉 GPU 或上一代 910B，可以把 950 DT 理解为一次“彻底告别历史包袱”的达芬奇架构升级：它不是简单加核，而是把数据布局、低比特硬件指令和片上容量同时换了代。</p>
+      </div>
+
+      <div class="hw-grid">
+        <div>
+          <h3>950 DT 到底长什么样（四个最核心的物理直觉）</h3>
+          <p>
+            第一，<strong>Cube（AIC）与 Vector（AIV）物理分离且固定 1:2 配比</strong>。单张 950 DT 有 <strong>32 个 AIC 矩阵核</strong> 和 <strong>64 个 AIV 向量核</strong>。所有大矩阵乘法（Linear、Attention 中的 QK 与 PV）都在 AIC 上飞奔，而 RMSNorm、RoPE、Softmax、SwiGLU、动态量化都在 AIV 上执行。如果矩阵算完必须把中间结果写回片外 HBM 再让 AIV 读回来，就会形成“Cube↔Vector 落盘墙”。
+          </p>
+          <p>
+            第二，<strong>彻底废除私有分形格式 FRACTAL_NZ，全面原生 ND</strong>。在 910B/910C 时代，想打满 INT8 算力必须离线把权重转成专有的 <code>FRACTAL_NZ</code>（format 29）；但在 950 DT 上，硬件强制 <code>allow_internal_format=False</code>，强转 NZ 直接报错退出。常规连续内存（ND）就是 950 的原生高速通道，代码复杂度和显存额外副本大幅下降。
+          </p>
+          <p>
+            第三，<strong>真正具备原生 Microscaling（MXFP8 / MXFP4 UOS）硬件矩阵指令</strong>。910B 没有 FP8/FP4 单元只能靠 INT8 硬顶；950 DT 的 Cube 核原生支持每 32 个元素共享 1 个 E8M0 指数缩放因子的 MXFP8（单层 1.96×）和 MXFP4 UOS（单层 <strong>3.70×</strong>），显存占用直接砍半到砍四分之三。
+          </p>
+          <p>
+            第四，<strong>单卡 96 GiB HBM 与 8 卡 HCCS 高速互联</strong>。相比 910B3 的 64 GiB，多出来的 32 GiB HBM 叠加 MXFP4 权重压缩，使原本只能逐层 CPU Offload 的 50 层大文本编码器可以直接全常驻 NPU，单这项就把文本编码压缩了 <strong>11.05×</strong>（1.635 s → 0.148 s）。
+          </p>
+          <div class="callout-note">
+            <strong>诚实声明（实测与待测边界）：</strong>本页所有数字均来自昨晚 <code>Ascend950DT_9582</code> 单机 8 卡实机压测与确定性随机权重基准；诸如物理理论 TFLOPS、精确 HBM 带宽 GB/s 与片上 L0C/UB 字节上限未在未测前编造，后续跑 <code>msprof</code> 硬件 PMU 后补齐。
+          </div>
+        </div>
+
+        <div class="hw-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>硬件维度</th>
+                <th>Ascend 910B3（参考）</th>
+                <th>Ascend 950 DT（本轮实测）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>AI Core 配比</strong></td>
+                <td>20 AIC + 40 AIV（1:2）</td>
+                <td><strong>32 AIC + 64 AIV（1:2）</strong></td>
+              </tr>
+              <tr>
+                <td><strong>单卡 HBM 容量</strong></td>
+                <td>64 GiB</td>
+                <td><strong>96 GiB（98,304 MiB）</strong></td>
+              </tr>
+              <tr>
+                <td><strong>权重内存格式</strong></td>
+                <td>大矩阵须离线转 <code>FRACTAL_NZ</code></td>
+                <td><strong>硬件强制 ND（禁 format 29）</strong></td>
+              </tr>
+              <tr>
+                <td><strong>原生低比特 GEMM</strong></td>
+                <td>INT8 W8A8 为主（无原生 FP8/FP4）</td>
+                <td><strong>INT8 1.91× / MXFP8 1.96× / MXFP4 UOS 3.70×</strong></td>
+              </tr>
+              <tr>
+                <td><strong>融合激活+量化</strong></td>
+                <td>手写 Ascend C SwiGLU+INT8</td>
+                <td>CANN 9.3 原生 <code>npu_swiglu_mx_quant</code>（仅限 MXFP8）</td>
+              </tr>
+              <tr>
+                <td><strong>Attention 算子栈</strong></td>
+                <td>需手写 Ascend C INT8-PV 核</td>
+                <td>原生 SDPA 最优；稀疏用 <code>npu_bsa</code>（TND+int8 达 4.00×）；缺通用量化 FA</td>
+              </tr>
+              <tr>
+                <td><strong>Triton 编译器</strong></td>
+                <td>以 Ascend C 为主</td>
+                <td><code>triton-ascend 3.6.0</code> 原生 <code>tl.dot_scaled</code>（与 CANN 0 误差），但有 GM 往返与 BM=128 竞态</td>
+              </tr>
+              <tr>
+                <td><strong>PyTorch 2.13 兼容</strong></td>
+                <td>多配 PyTorch 2.10</td>
+                <td><code>get_device_capability()</code> 返回 <code>None</code>，须兜底防 <code>dist.broadcast</code> 崩</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 17-RUN BENCHMARK WATERFALL & TABLE -->
+  <section id="benchmarks" class="block">
+    <div class="container">
+      <div class="section-head">
+        <h2>SP=8 768p 20-step 演进拆解与 18 组全量实测表</h2>
+        <p>所有实验固定逐参数随机权重种子、合成单参考图与 <code>HCCL_DETERMINISTIC=true</code>，运行 1-step 预热 + 20-step 正式计时，并在 float64 下相对锁定基线 S0 核算编码前 Video/Audio Latent PSNR。</p>
+      </div>
+
+      <div class="chart-panel">
+        <div class="chart-legend">
+          <span class="legend-item"><i class="swatch" style="background:#1d4ed8"></i>DiT 20-step 去噪</span>
+          <span class="legend-item"><i class="swatch" style="background:#0d9488"></i>Video VAE 解码</span>
+          <span class="legend-item"><i class="swatch" style="background:#6366f1"></i>文本编码（50L VLM）</span>
+          <span class="legend-item"><i class="swatch" style="background:#94a3b8"></i>Audio VAE 与其他</span>
+        </div>
+        <div id="waterfallChart"></div>
+      </div>
+
+      <div class="toolbar">
+        <div class="segmented" id="tableFilter" role="tablist" aria-label="筛选实验记录">
+          <button type="button" class="active" data-filter="all">全部 18 组</button>
+          <button type="button" data-filter="gain">基线与保留（12）</button>
+          <button type="button" data-filter="bad">无收益与负优化（3）</button>
+          <button type="button" data-filter="qattn">量化 Attention 原型（3）</button>
+        </div>
+        <span style="font-size:var(--fs-sm);color:var(--ink-muted);">加速比统一以 S0_base（E2E 41.723 s / DiT 28.045 s）为分母</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>阶段 / Tag</th>
+              <th>核心改动与配置</th>
+              <th class="num">E2E (s)</th>
+              <th class="num">DiT (20步 / 中位)</th>
+              <th class="num">VAE (s)</th>
+              <th class="num">显存 Alloc/Resv</th>
+              <th class="num">PSNR V/A (dB)</th>
+              <th>判定</th>
+            </tr>
+          </thead>
+          <tbody id="benchBody"></tbody>
+        </table>
+      </div>
+
+      <div class="callout-note">
+        <strong>测量避坑说明：</strong>从 <code>S1_5_vae_tiles</code> 起，实测日志里的 <code>video_rgb</code> PSNR 从 65.05 dB 掉到 28.14 dB，这<strong>不是</strong>算子掉精度（编码前 Video/Audio Latent 与 <code>S1_4</code> 完全逐位一致，同为 78.8939 / 70.7453 dB），而是 Tiles VAE 内部直接用 H.264 <code>CRF=10</code> 压了“随机权重生成的纯高频噪声视频”导致有损压缩误差。跨 VAE 后端必须以编码前 Latent 为准；真实权重上线时再做主客观画质复核。
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: GOOD VS BAD COMPARISON -->
+  <section id="good-vs-bad" class="block">
+    <div class="container">
+      <div class="section-head">
+        <h2>好的方案 vs 不好的方案与踩坑红黑榜</h2>
+        <p>做新硬件适配最值钱的往往不只是跑通的提速项，而是那些“按旧卡直觉应该有效、但在 950 DT 上反而变慢、崩溃或静默掉精”的边界实证。</p>
+      </div>
+
+      <div class="dual-split">
+        <div class="panel-column is-gain">
+          <h3>有效保留的方案（经 SP=8 与单算子验证）</h3>
+          <ul class="finding-list">
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">Tiles ViT VAE 跳过 FRACTAL_NZ 走原生 ND</span>
+                <span class="finding-metric pos">VAE 10.34×</span>
+              </div>
+              <p class="finding-body">Video VAE 解码从 10.679 s 暴降至 1.033 s，编码前 Latent 逐位一致（78.89 dB），整网 E2E 直接由 40.58 s 压到 31.03 s。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">原生 MXFP4 UOS（scale_alg=2）全 300 线性层</span>
+                <span class="finding-metric pos">单层 3.70× / 省 27.8 GiB</span>
+              </div>
+              <p class="finding-body">较 BF16 S1_5 DiT 再降 23.3%（1342.7 → 1029.4 ms/step），且 UOS 比 OCP 同耗时免费多 +0.34 dB，显存从 69.84 GiB 压至 42.03 GiB。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">CANN 9.3 原生块稀疏 Attention（npu_bsa TND+int8）</span>
+                <span class="finding-metric pos">DiT 再降 54.3%</span>
+              </div>
+              <p class="finding-body">保护文本/参考图/音频前缀全稠密 + 视频局部对角与 Top-K 块，单算子 sp=0 无损（109.7 dB），sp=0.5/0.7 实测 1.91× / 2.92×，SP=8 DiT 冲到 468.7 ms/step。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">8-bit 高精度梯队：INT8 ND 与 MXFP8 + swiglu_mx</span>
+                <span class="finding-metric pos">73.5 dB / 单层 2.05×</span>
+              </div>
+              <p class="finding-body">INT8 W8A8 ND（73.51 dB）适合极高保真档；CANN 9.3 融合 <code>npu_swiglu_mx_quant</code> 省去一次中间读写，将 MXFP8 FFN 下投影单层拉到 2.05×。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">64-AIV 持久化 Triton 融合 + 权重预置换 npu_swiglu</span>
+                <span class="finding-metric pos">-45.9 ms/step</span>
+              </div>
+              <p class="finding-body">围绕 64 AIV 核设计的持久化 QK-RMS+Partial-RoPE（2.29×）与 TILE=2048 AdaLN/GateResidual，零显存增加，精度 >78.8 dB。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">细粒度 SP 重叠（phaa=7 AI_CPU）+ 96 GiB 文本塔常驻</span>
+                <span class="finding-metric pos">Text 11.05×</span>
+              </div>
+              <p class="finding-body">phaa=7 较 phaa=2 省 5.37 GiB 显存并略快；借 96 GiB 充裕显存常驻 50 层文本编码器，E2E 最终锁定 12.329 s（累计 3.38×）。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">K/V-Smooth + 7-bit INT8-PV / MXFP8 精度闭环</span>
+                <span class="finding-metric pos">1,000 层仅 -0.017 dB</span>
+              </div>
+              <p class="finding-body">数学等价均值平滑在 3.0σ 重离群值下净赚 +24.8 dB；7-bit 无符号 P∈[0,125] 免去 V-bias 误差，1,000 层全序列累积相对 BF16 SDPA 几乎零损。</p>
+            </li>
+          </ul>
+        </div>
+
+        <div class="panel-column is-fail">
+          <h3>不好的方案、无收益与硬踩坑（实测淘汰或修复）</h3>
+          <ul class="finding-list">
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">显式切旧版 npu_fusion_attention 替代 BF16 SDPA</span>
+                <span class="finding-metric neg">反慢 +3.67%</span>
+              </div>
+              <p class="finding-body">950 DT 原生 PyTorch SDPA 已自动走最优 CANN 模板，手工切旧 <code>npu_fa</code> 反而每步慢 +49.74 ms，直接淘汰。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">沿用 910B 权重转 FRACTAL_NZ（format 29）</span>
+                <span class="finding-metric neg">F.linear 直接崩</span>
+              </div>
+              <p class="finding-body">950 DT 硬件强制 <code>allow_internal_format=False</code>，format 29 报 <code>format (30, 29)</code> 退出，必须按硬件型号跳过 NZ 路径。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">MXFP4 Dual-Scale 与 MXFP4 W4A8</span>
+                <span class="finding-metric neg">双输（慢 +6.66%）</span>
+              </div>
+              <p class="finding-body">Dual-Scale 比 UOS 整网慢 +68.6 ms/step 且 PSNR 低 0.49 dB；W4A8 单层仅 1.42×，速度和精度被 INT8 与 W4A4 UOS 夹击。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">粗粒度 SP 头分段 phaa_num=2（对比 phaa_num=7）</span>
+                <span class="finding-metric mid">显存 +5.37 GiB</span>
+              </div>
+              <p class="finding-body">通信分段过粗既隐藏不了 All-to-All（反慢 +5.9 ms/step），又让单段缓冲把峰值 Reserved 显存推高到 82.69 GiB。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">CANN 9.3 算子合同暗雷：swiglu_mx FP4 / bsa BNSD</span>
+                <span class="finding-metric neg">ACL 561002 / 11.9 dB</span>
+              </div>
+              <p class="finding-body"><code>npu_swiglu_mx_quant</code> 仅支持 MXFP8，传 FP4 UOS 报 561002；<code>npu_bsa</code> 传 bool 报 EZ0019、传 BNSD 零报错却静默错算到 11.9 dB。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">Triton-Ascend 3.6 tl.dot_scaled BM=128 编译器竞态</span>
+                <span class="finding-metric neg">head 0 静默 33 dB</span>
+              </div>
+              <p class="finding-body">A5 regbase 后端在 <code>BM=128, multibuffer=True</code> 及混合 dot_scaled+fp8_pv 时产生 scale 多缓冲竞态，无 NaN 却静默掉精；降到 BM=64 并拆核后根除。</p>
+            </li>
+            <li>
+              <div class="finding-head">
+                <span class="finding-name">Triton 量化 Attention 直接当默认速度路径</span>
+                <span class="finding-metric neg">反慢 +19.4%..+78.4%</span>
+              </div>
+              <p class="finding-body">虽精度近无损，但 Triton 强制经 GM workspace 衔接 Cube↔Vector（+4 ms/层）且向量量化转型慢（+10–13 ms/层），提速必须改写为 Ascend C Fixpipe→UB 直通。</p>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 5: HARDWARE AFFINITY PLAYBOOK -->
+  <section id="affinity" class="block">
+    <div class="container">
+      <div class="section-head">
+        <h2>后续怎么做 950 DT 硬件亲和（架构、算子与开发铁律）</h2>
+        <p>结合本轮实测总结的 6 条可落地准则，覆盖从系统层显存/通信调度到底层 Triton / Ascend C 算子编写，避免走 910B 的老弯路。</p>
+      </div>
+
+      <div class="affinity-grid">
+        <article class="affinity-item">
+          <h3>拥抱原生 ND 与 32-element Block 对齐，彻底放弃 FRACTAL_NZ</h3>
+          <p>在 950 DT 上不要再写权重 NZ 离线重排与双份缓存。让线性层 K/N 维度尽量按 64/128 对齐（契合 MX 32-element 分块与 3D <code>(N, K/64, 2)</code> E8M0 scale 排布），既零额外显存又跑满硬件原生通路。</p>
+          <p class="rule-line">优先级：MXFP4 UOS (3.70×) &gt; MXFP8+swiglu_mx (2.05×) &gt; INT8 ND (1.91×) ≫ 淘汰 Dual-Scale / W4A8</p>
+        </article>
+
+        <article class="affinity-item">
+          <h3>算子选型三级梯队：CANN 原生 &gt; 64-AIV 持久化 Triton &gt; Ascend C</h3>
+          <p>第一梯队优先调用 CANN 9.3 原生高优化核（BF16 SDPA、<code>npu_bsa</code>、<code>npu_quant_matmul</code>、<code>npu_swiglu_mx_quant</code>）；第二梯队用 Triton-Ascend 融合纯 Vector 访存受限小算子（RMSNorm/RoPE/AdaLN），按 64 AIV 核数启动持久化 grid 消 Launch 墙；第三梯队仅对跨 Cube↔Vector 重型热核动用 Ascend C。</p>
+          <p class="rule-line">警惕：不要用 Triton 写 Cube+Vector 频繁交替核（当前 3.6.0 会经 GM 落盘拖慢 4–17 ms/层）</p>
+        </article>
+
+        <article class="affinity-item">
+          <h3>用 Ascend C（bisheng）打通 Fixpipe → UB 攻克最后一块稠密拼图</h3>
+          <p>本轮 Triton 原型已经证明：K/V-Smooth + 7-bit 无符号 INT8-PV 在 1,000 层累积仅掉 0.017 dB。下一步做稠密量化 Attention 提速，只需把同一数学配方迁到 Ascend C，让 Cube1 输出经 Fixpipe 直接进 UB 做在线 Softmax 与 7-bit 量化，彻底干掉 GM 中转即可击穿 12.64 ms 稠密 BF16 SDPA。</p>
+          <p class="rule-line">路线：保留 K/V-Smooth + P∈[0,125] 数学配方 → Ascend C Fixpipe→UB 直通 → 逐头对拍 ≥72 dB</p>
+        </article>
+
+        <article class="affinity-item">
+          <h3>吃满 96 GiB HBM 红利：用细粒度分段 + 模块常驻换端到端延迟</h3>
+          <p>950 DT 单卡 96 GiB HBM 配上 MXFP4 量化后显存余量超 40 GiB。不要盲目照搬 64 GiB 卡的逐层 Offload，直接将大文本编码器、VAE 与请求级 RoPE 表全常驻 NPU；同时 SP 通信采用细粒度头分段（如 <code>phaa=7</code> + <code>AI_CPU</code>）减少单段缓冲占用。</p>
+          <p class="rule-line">实证：文本编码 1.635 → 0.148 s（11.05×），整网仍留 41 GiB 安全 HBM 余量</p>
+        </article>
+
+        <article class="affinity-item">
+          <h3>算子验证必须“逐头 + 极端离群值 + 编码前 Latent”三件套</h3>
+          <p>950 新软件栈（CANN 9.3 + Triton 3.6）的坑大多是“不报错、无 NaN、但静默错算”，例如 <code>npu_bsa</code> 用 BNSD 掉到 11.9 dB、<code>tl.dot_scaled</code> BM=128 让 head 0 掉到 33 dB。每个自定义算子上线前必须单独校验 head 0、注入 3.0σ 离群值，整网校验以编码前 float64 Latent 为准。</p>
+          <p class="rule-line">门禁：单算子逐头 PSNR ≥ 70 dB 且 max_diff ≤ 1–2 BF16 ULP；禁止只看均方或无 NaN 放行</p>
+        </article>
+
+        <article class="affinity-item">
+          <h3>PyTorch 2.13 与 CANN 9.3 运行时兼容防护清单</h3>
+          <p>统一在运行时入口封装设备检测：仅在 950 路径启用 MXFP8/MXFP4 与 <code>npu_bsa</code>；对 <code>get_device_capability()</code> 返回 <code>None</code> 兜底 <code>(8, 0)</code>；对 <code>npu_dynamic_mx_quant</code> 返回的 3D scale 做规范化；为 <code>npu_swiglu</code> 离线交换权重半区；严格守住 <code>npu_swiglu_mx_quant</code> 仅对 MXFP8 生效。</p>
+          <p class="rule-line">架构纪律：所有 950 专属逻辑隔离在独立 NPU-950 算子包内，零侵入原有 GPU/910B 主干</p>
+        </article>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="container">
+    本报告数据 100% 源自 8× Ascend 950 DT（Ascend950DT_9582，CANN 9.3.0.P253，PyTorch 2.13.0，triton-ascend 3.6.0）实测日志；仓库分支 <code>feat/ascend950dt-v073</code>（commit <code>dc9a1d7</code>），脱敏硬件规律已同步至 <code>op-wiki</code> 分支 <code>harvest/2026-12-23-ascend950dt-dit-opt</code>。
+  </div>
+</footer>
+
+<script>
+const PALETTE = {
+  canvas: "#ffffff",
+  fg: "#0f172a",
+  muted: "#475569",
+  wire: "#334155",
+  wireSoft: "#64748b",
+  wireAccent: "#1d4ed8",
+  wireGain: "#0f766e",
+  wireFail: "#b91c1c",
+  boxBg: "#ffffff",
+  boxStroke: "#334155",
+  frameBg: "#f8fafc",
+  frameStroke: "#94a3b8",
+  cubeBg: "#eff6ff",
+  cubeStroke: "#1d4ed8",
+  vecBg: "#f0fdfa",
+  vecStroke: "#0f766e",
+  memBg: "#f8fafc",
+  memStroke: "#475569",
+  ctrlBg: "#eef2ff",
+  ctrlStroke: "#4f46e5",
+  warnBg: "#fffbeb",
+  warnStroke: "#b45309",
+  failBg: "#fef2f2",
+  failStroke: "#b91c1c",
+  addBg: "#ffffff"
+};
+
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function orthoPath(pts, r = 7) {
+  if (pts.length < 2) return "";
+  let d = `M ${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+    const dx1 = x1 - x0, dy1 = y1 - y0, len1 = Math.hypot(dx1, dy1);
+    const dx2 = x2 - x1, dy2 = y2 - y1, len2 = Math.hypot(dx2, dy2);
+    if (len1 < 0.1 || len2 < 0.1) continue;
+    const cr = Math.min(r, len1 / 2, len2 / 2);
+    const ax = x1 - (dx1 / len1) * cr, ay = y1 - (dy1 / len1) * cr;
+    const bx = x1 + (dx2 / len2) * cr, by = y1 + (dy2 / len2) * cr;
+    d += ` L ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${x1} ${y1} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${last[0]} ${last[1]}`;
+  return d;
+}
+
+function svgDefs() {
+  return `<defs>
+    <marker id="arr-main" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${PALETTE.wire}"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${PALETTE.wireAccent}"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${PALETTE.wireGain}"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${PALETTE.wireFail}"/>
+    </marker>
+  </defs>`;
+}
+
+function nodeBox({ id, x, y, w, h, title, sub = "", sub2 = "", fill = PALETTE.boxBg, stroke = PALETTE.boxStroke, textCol = PALETTE.fg, subCol = PALETTE.muted, sw = 1.5, rx = 6, dashed = false }) {
+  const cx = x + w / 2;
+  let titleY = y + h * 0.52;
+  let subY = y + h * 0.74;
+  let sub2Y = y + h * 0.82;
+  if (sub && sub2) {
+    titleY = y + h * 0.28;
+    subY = y + h * 0.56;
+    sub2Y = y + h * 0.80;
+  } else if (sub) {
+    titleY = y + h * 0.39;
+    subY = y + h * 0.74;
+  }
+  return `<g class="flow-node" data-node="${esc(id)}">
+    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" ${dashed ? 'stroke-dasharray="5 3"' : ''}/>
+    <text x="${cx}" y="${titleY}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="700" fill="${textCol}">${esc(title)}</text>
+    ${sub ? `<text x="${cx}" y="${subY}" text-anchor="middle" dominant-baseline="middle" font-size="10.5" fill="${subCol}">${esc(sub)}</text>` : ""}
+    ${sub2 ? `<text x="${cx}" y="${sub2Y}" text-anchor="middle" dominant-baseline="middle" font-size="10.5" fill="${subCol}">${esc(sub2)}</text>` : ""}
+  </g>`;
+}
+
+function opCircle(id, cx, cy, sym = "+") {
+  return `<g class="flow-node" data-node="${esc(id)}">
+    <circle cx="${cx}" cy="${cy}" r="12" fill="${PALETTE.addBg}" stroke="${PALETTE.wire}" stroke-width="1.6"/>
+    <text x="${cx}" y="${cy + 0.5}" text-anchor="middle" dominant-baseline="middle" font-size="15" font-weight="800" fill="${PALETTE.fg}">${esc(sym)}</text>
+  </g>`;
+}
+
+function wire(pts, color = PALETTE.wire, marker = "arr-main", dashed = false, sw = 1.5) {
+  return `<path d="${orthoPath(pts, 7)}" fill="none" stroke="${color}" stroke-width="${sw}" ${dashed ? 'stroke-dasharray="5 4"' : ''} ${marker ? `marker-end="url(#${marker})"` : ''}/>`;
+}
+
+function wireLabel(x, y, text, color = PALETTE.muted, bg = "#ffffff") {
+  const w = Math.max(34, text.length * 7.4 + 12);
+  return `<rect x="${x - w / 2}" y="${y - 9}" width="${w}" height="18" rx="4" fill="${bg}" stroke="none"/>
+    <text x="${x}" y="${y + 0.5}" text-anchor="middle" dominant-baseline="middle" font-size="10.5" font-weight="600" fill="${color}">${esc(text)}</text>`;
+}
+
+/* NODE DETAILS DICTIONARY FOR INSPECTOR */
+const NODE_INFO = {
+  /* HW diagram */
+  hw_hbm: { title: "96 GiB HBM（强制 ND 原生布局）", spec: "98,304 MiB · allow_internal_format=False", desc: "950 DT 单卡显存比 910B3 多 32 GiB，且硬件强制走常规连续 ND 布局，严禁沿用 910B 的 FRACTAL_NZ（format 29，强转会在 F.linear 直接报错）。叠加 MXFP4 后单卡峰值仅 42 GiB，足够把 50 层大文本编码器全常驻片上。" },
+  hw_mte: { title: "MTE2 / MTE3 片内外搬运引擎", spec: "HBM ↔ L1 / UB 异步 DMA", desc: "负责将权重与激活从 96 GiB HBM 搬入 Cube 的 L1 缓存与 Vector 的 UB 缓存。采用 64-AIV 融合算子与 CANN 原生 swiglu_mx_quant 的核心目的，就是减少中间张量经 MTE3 落盘 HBM 再经 MTE2 重读的次数。" },
+  hw_cube: { title: "32× AIC 矩阵计算核（Cube Core）", spec: "BF16 / INT8 (1.91×) / MXFP8 (1.96×) / MXFP4 UOS (3.70×)", desc: "950 DT 相对 910B3（20 核）扩容至 32 个 Cube 核，并原生加入 32-element Block Microscaling 指令。实测大矩阵下 MXFP4 UOS（scale_alg=2）达 BF16 的 3.70× 且比 OCP 白赚 +0.34 dB，是线性层的核心算力引擎。" },
+  hw_fixpipe: { title: "L0C 累加器与 Fixpipe 通道", spec: "FP32 累加 · Ascend C 可直通 UB", desc: "Cube 矩阵乘结果在 L0C 累加后通过 Fixpipe 输出。手写 Ascend C 可利用 Fixpipe 直通或极短路径衔接 Vector；而当前 Triton-Ascend 3.6.0 会被迫绕道片外 GM Workspace 落盘，单层 Attention 多耗约 4 ms。" },
+  hw_vec: { title: "64× AIV 向量计算核（Vector Core + UB）", spec: "1:2 核配比 · 持久化 Triton Grid=64", desc: "承担 RMSNorm、Partial-RoPE、AdaLN、Softmax、SwiGLU 与动态量化。写 Triton 核时应按 64 AIV 设计持久化调度（如 TILE=2048），减少 Kernel Launch 与 HBM 反复读写，本轮 BF16 融合累计省下 45.9 ms/step。" },
+  hw_gmwall: { title: "Triton-Ascend 3.6.0 GM Workspace 墙", spec: "Cube ↔ GM ↔ Vector（+4 ms + 10–13 ms 转型）", desc: "本轮实测关键发现：triton-ascend 3.6.0 虽然已完美支持 tl.dot_scaled（与 CANN MXFP8 零误差），但 Cube 与 Vector 之间仍经 GM 落盘中转，导致自定义量化 Attention 精度近无损却慢于 CANN 闭源 BF16 SDPA。" },
+  hw_hccs: { title: "8 卡机内 HCCS 高速互联（HCCL）", spec: "SP=8 · phaa_num=7 + AI_CPU 重叠", desc: "在 8 卡序列并行中，将 Attention 局部头拆为 7 段（phaa_num=7）配合 HCCL_OP_EXPANSION_MODE=AI_CPU 与设备端同步，相比粗分段 phaa=2 不仅单步更快，还省下 5.37 GiB Reserved 显存。" },
+  hw_cmp910: { title: "910B3 vs 950 DT 跨代迁移红线", spec: "20/40 核 + NZ → 32/64 核 + ND + MXFP4", desc: "早期 910B 的大量经验在 950 上会失效甚至反向：FRACTAL_NZ 直接报错、npu_fusion_attention 反慢 +3.67%、64 GiB 逼出的文本塔逐层 Offload 在 96 GiB 950 DT 上成了纯冗余（常驻快 11.05×）。" },
+
+  /* DiT diagram */
+  dit_in: { title: "输入隐状态与多模态条件流", spec: "Hidden [B, S_local, 5376] · BF16", desc: "单卡承载 SP=8 切分后的序列分片（含视频、音频、文本与单参考图条件）。通过固定随机权重与推理种子确保 17 组变体同源对拍。" },
+  dit_mod1: { title: "RMSNorm + AdaLN 调制（Pre-Attention）", spec: "S0: 拆散 PyTorch 算子 → S1+: 64-AIV 持久化 Triton TILE=2048", desc: "将 RMSNorm 与时间步偏移/缩放合并进单次 64-AIV 持久化 Triton 核，消除多次 HBM 往返；配合下游 GateResidual，零显存开销且保持 >78.8 dB 高保真。" },
+  dit_qkv: { title: "QKV 线性投影与共享量化", spec: "S0: BF16 → S2_2b: MXFP8 → S3_2b: MXFP4 UOS", desc: "开启共享 QKV 输入量化（只量化一次输入张量供 Q/K/V 复用），大幅削减动态量化开销；MXFP4 UOS（scale_alg=2）使 300 个块线性层整体提速并省 27.8 GiB 显存。" },
+  dit_rope: { title: "QK-RMSNorm + Partial-RoPE（带请求级缓存）", spec: "64-AIV Triton 持久化核 · 单算子 2.29×", desc: "把 Q/K 的 RMSNorm 与局部旋转位置编码融为单核，并将跨 20 步不变的 cos/sin 表缓存至请求级 NPU 上下文，单步省 22.9 ms 且 Video Latent PSNR 高达 79.98 dB。" },
+  dit_a2a1: { title: "SP=8 All-to-All 序列转多头通信", spec: "phaa_num=7 + HCCL AI_CPU + 设备端同步", desc: "将序列并行切换为头并行（每卡 7 头），用 7 段细粒度头流水重叠通信与计算，较 phaa=2 省 5.37 GiB Reserved 显存且无精度变化。" },
+  dit_attn: { title: "核心 Attention 算子分派", spec: "BF16 SDPA (12.63 ms) → npu_bsa sp=0.7 (4.32 ms, 2.92×)", desc: "950 DT 原生 BF16 SDPA 显著快于旧 npu_fa（后者反慢 +3.67%）；开启 CANN 9.3 原生 npu_block_sparse_attention（TND+int8）在 70% 稀疏度下将 DiT 单步从 1029.4 ms 压至 468.7 ms。" },
+  dit_out: { title: "Attention 输出投影 + GateResidual", spec: "Linear + 64-AIV Triton 门控残差融合", desc: "投影后直接用 64-AIV 持久化核完成 gate 乘法与主干残差相加，消除中间张量分配。" },
+  dit_mod2: { title: "RMSNorm + AdaLN 调制（Pre-FFN）", spec: "64-AIV 持久化 Triton TILE=2048", desc: "与注意力子层共享同一套 64-AIV 持久化融合内核，彻底消灭小算子 Launch 气泡。" },
+  dit_gateup: { title: "FFN Gate / Up 双分支投影", spec: "5376 → 28672（MXFP4 UOS 3.70× / MXFP8 1.96×）", desc: "FFN 上投影是单层最大 GEMM。使用 npu_swiglu 时离线预交换 Gate/Up 权重前后半区，实现零拷贝匹配 CANN 算子布局。" },
+  dit_swiglu: { title: "SwiGLU 激活与量化融合", spec: "S2_2b: npu_swiglu_mx_quant (2.05×) · S3_2b: 权重置换 npu_swiglu", desc: "CANN 9.3 原生 npu_swiglu_mx_quant 把 SiLU×Up 与 MXFP8 动态量化融成一步；但该算子传 MXFP4 UOS 会报 ACL 561002，故 4-bit 路径回退为权重置换 npu_swiglu + npu_dynamic_mx_quant。" },
+  dit_down: { title: "FFN Down 投影 + GateResidual", spec: "28672 → 5376（3D E8M0 Scale 规范化）", desc: "CANN 9.3 的 npu_dynamic_mx_quant 直接返回 3D (N, ceil(K/64), 2) uint8 scale，规范化后送入 npu_quant_matmul 完成低比特回投。" },
+  dit_add1: { title: "注意力子层残差汇聚 Add (+)", spec: "x + gate1 ⊙ AttnOut", desc: "标准残差旁路从 Pre-RMSNorm 之前分叉，经左侧独立轨道绕行汇入，确保梯度与前向数值对齐。" },
+  dit_add2: { title: "FFN 子层残差汇聚 Add (+)", spec: "x' + gate2 ⊙ FFNOut", desc: "完成单层 DiT Block（全模型共重复 ×50 层），输出进入下一层或末层解码头。" },
+
+  /* BSA diagram */
+  bsa_in: { title: "多模态拼接序列输入 [T, N, D]", spec: "强制 TND 布局（禁止 BNSD！）", desc: "实测 CANN 9.3 npu_block_sparse_attention 传入 BNSD 布局时零报错但静默输出错误结果（PSNR 仅 11.9 dB），必须转成 TND 布局才能达到 sp=0 时 109.7 dB 无损。" },
+  bsa_pool: { title: "128×128 块代表向量池化与粗打分", spec: "block_shape = [128, 128] · 极低额外开销", desc: "按 128 tokens 对 Q 和 K 做块级均值池化，计算轻量化块级注意力分数矩阵，用来快速筛选每个 Query 块真正关注的远距离 Key 块。" },
+  bsa_mask: { title: "三区域联合 int8 块掩码构造", spec: "强制 torch.int8（bool 报 EZ0019）", desc: "① 文本/参考图/音频前缀列与行全置 1（保跨模态对齐）；② 视频主对角局部时空窗口全置 1；③ 其余视频区域按目标稀疏度（50% / 70%）取 Top-K 块置 1。严禁传 bool 类型掩码。" },
+  bsa_core: { title: "CANN 原生 npu_block_sparse_attention", spec: "12.63 ms → 6.61 ms (sp=0.5) → 4.32 ms (sp=0.7) → 3.16 ms (sp=0.8)", desc: "硬件直接跳过掩码为 0 的 128×128 块计算，实现近乎线性的算子提速（高达 4.00×）；SP=8 整网在 70% 稀疏度下较稠密 MXFP4 DiT 净降 -54.27%。" },
+  bsa_pitfall: { title: "实测排雷：为什么不能直接把稀疏拉满或用错布局", spec: "BNSD 错算 11.9 dB · bool 报 EZ0019 · 真实权重待复核", desc: "确定性随机权重下 sp=0.7 相对稠密仅差 -0.38 dB，但真实视频权重具有更强长程时空依赖，真实权重到位后须按 50% / 70% 分档做主客观画质签核。" },
+
+  /* Quant Attention diagram */
+  qa_ksmooth: { title: "数学等价 K-Smooth（零误差消离群值）", spec: "K' = K - mean(K) · softmax(Q(K-μ)) ≡ softmax(QK)", desc: "利用 Softmax 平移不变性，在量化前减掉 K 的通道均值，将极端通道偏置归零；在 3.0σ K 离群值分布下大幅压缩动态范围，零理论误差。" },
+  qa_vsmooth: { title: "数学等价 V-Smooth（输出加回均值）", spec: "V' = V - mean(V)，最终输出 + mean(V)", desc: "由于注意力权重行和恒为 1，P·V ≡ P·(V - μ_V) + μ_V。K/V 双平滑联合在重离群值分布下带来 +24.8 dB 精度跃升（56.72 → 81.51 dB）。" },
+  qa_cube1: { title: "Cube1 量化 Q×K'（MXFP8 / INT8）", spec: "tl.dot_scaled(e4m3) 零误差 · 须锁 BM=64", desc: "triton-ascend 3.6.0 的 tl.dot_scaled 与 CANN MXFP8 逐位一致（max_diff=0.00000）。避坑：BM=128+multibuffer 会触发 A5 scale 竞态致 head 0 掉到 33 dB，收敛至 BM=64 并拆核后恢复 75.99–82.68 dB。" },
+  qa_softmax: { title: "Vector FP32 Online Softmax + 7-bit 无符号量化", spec: "P_u7 = round(P × 125) ∈ [0, 125]（零 V-bias）", desc: "参考 Laser-VC-v6 思路：将非负概率直接映射到 7-bit 正区间 [0, 125]，作为有符号 INT8 送入 Cube2，彻底省去对称移位带来的 v_bias 补偿误差与读写开销。" },
+  qa_cube2: { title: "Cube2 量化 P×V' 与均值回加", spec: "SP=8 1,000 层累积：73.512 → 73.495 dB（仅 -0.017 dB！）", desc: "在 50 层 × 20 步 = 1,000 次全序列 Attention 连续累积后，vc_int8pv7 相对同 INT8 GEMM + BF16 SDPA 仅差 -0.017 dB，达到工程级无损；全链路 MXFP8 亦稳居 64.16 dB。" },
+  qa_wall: { title: "当前瓶颈：Triton-Ascend 3.6.0 GM Workspace 落盘", spec: "反慢 +19.4%（MXFP8）/ +78.4%（INT8-PV7）", desc: "精度已彻底通关，但 Triton 编译器在 Cube↔Vector 之间经片外 GM 中转（~4 ms/层）加 FP32→INT8 向量转型（+10–13 ms/层），慢于 CANN 闭源 BF16 SDPA（12.64 ms）。" },
+  qa_future: { title: "下一步提速破局：Ascend C（bisheng）Fixpipe→UB 直通", spec: "复用已验证无损配方 → 目标击穿 12.64 ms 稠密 SDPA", desc: "算法与精度风险已在本轮彻底清零。后续只需将 K/V-Smooth + 7-bit INT8-PV / MXFP8 配方改写为 Ascend C 直通核，消除 GM 往返即可兑现理论 1.5×–2× 稠密提速。" }
+};
+
+function buildHwSvg() {
+  const W = 1080, H = 560;
+  let frames = "";
+  let wires = "";
+  let nodes = "";
+
+  // Background frames drawn FIRST so wires render cleanly on top of frames and behind opaque node boxes
+  frames += `<rect x="24" y="24" width="710" height="512" rx="10" fill="${PALETTE.frameBg}" stroke="${PALETTE.frameStroke}" stroke-width="1.4" stroke-dasharray="6 4"/>
+    <text x="42" y="48" font-size="13.5" font-weight="800" fill="${PALETTE.fg}">Ascend 950 DT（Ascend950DT_9582）片内计算与片外存储数据流</text>
+    <text x="42" y="66" font-size="11" fill="${PALETTE.muted}">自底向上：96 GiB ND HBM → MTE 搬运 → 32 AIC / 64 AIV 协同 → 8 卡 HCCS 序列并行</text>`;
+
+  frames += `<rect x="756" y="24" width="300" height="512" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+    <text x="776" y="48" font-size="13.5" font-weight="800" fill="${PALETTE.fg}">910B3 → 950 DT 关键代际跃迁</text>`;
+
+  // Wires (drawn AFTER frames, BEFORE boxes)
+  wires += wire([[379, 444], [379, 410]], PALETTE.wire, "arr-main");
+  wires += wire([[224, 382], [185, 382], [185, 314]], PALETTE.wireAccent, "arr-blue");
+  wires += wire([[534, 382], [571, 382], [571, 314]], PALETTE.wireGain, "arr-teal");
+  // Cube -> Fixpipe
+  wires += wire([[185, 240], [185, 206]], PALETTE.wireAccent, "arr-blue");
+  // Fixpipe -> Vector/Boundary (Ascend C ideal)
+  wires += wire([[318, 173], [436, 173]], PALETTE.wireGain, "arr-teal");
+  wires += wireLabel(378, 157, "Ascend C 直通", PALETTE.wireGain, PALETTE.frameBg);
+  // Triton GM detour (red dashed)
+  wires += wire([[318, 276], [436, 276]], PALETTE.wireFail, "arr-red", true);
+  wires += wireLabel(378, 260, "Triton GM 落盘墙", PALETTE.wireFail, PALETTE.frameBg);
+  // Vector -> Boundary -> HCCS & Fixpipe -> HCCS
+  wires += wire([[571, 240], [571, 206]], PALETTE.wireGain, "arr-teal");
+  wires += wire([[185, 142], [185, 105], [202, 105]], PALETTE.wire, "arr-main");
+  wires += wire([[571, 142], [571, 105], [556, 105]], PALETTE.wire, "arr-main");
+
+  // Nodes inside 950 DT
+  nodes += nodeBox({ id: "hw_hbm", x: 104, y: 444, w: 550, h: 68, title: "96 GiB HBM（单卡 98,304 MiB · 硬件强制 ND 格式）", sub: "allow_internal_format=False · 严禁 FRACTAL_NZ (format 29) · 可常驻 50L 文本编码器", fill: PALETTE.memBg, stroke: PALETTE.memStroke });
+  nodes += nodeBox({ id: "hw_mte", x: 224, y: 356, w: 310, h: 52, title: "MTE2 / MTE3 异步片内外 DMA 引擎", sub: "融合算子核心目标：削减中间张量回写 HBM", fill: "#ffffff", stroke: PALETTE.wire });
+  nodes += nodeBox({ id: "hw_cube", x: 52, y: 240, w: 266, h: 72, title: "32× AIC 矩阵核（Cube + L1/L0A/L0B）", sub: "INT8 1.91× · MXFP8 1.96× · MXFP4 UOS 3.70×", fill: PALETTE.cubeBg, stroke: PALETTE.cubeStroke, textCol: "#1e3a8a" });
+  nodes += nodeBox({ id: "hw_vec", x: 438, y: 240, w: 266, h: 72, title: "64× AIV 向量核（Vector + 片上 UB）", sub: "1:2 核配比 · 持久化 Triton Grid=64（TILE=2048）", fill: PALETTE.vecBg, stroke: PALETTE.vecStroke, textCol: "#134e4a" });
+  nodes += nodeBox({ id: "hw_fixpipe", x: 52, y: 142, w: 266, h: 62, title: "L0C FP32 累加与 Fixpipe 通道", sub: "矩阵输出量化 / 后处理枢纽", fill: PALETTE.cubeBg, stroke: PALETTE.cubeStroke });
+  nodes += nodeBox({ id: "hw_gmwall", x: 438, y: 142, w: 266, h: 62, title: "Cube↔Vector 协同边界（关键分水岭）", sub: "CANN/Ascend C 高效协同 vs Triton 3.6 GM 绕路", fill: PALETTE.warnBg, stroke: PALETTE.warnStroke, textCol: "#92400e" });
+  nodes += nodeBox({ id: "hw_hccs", x: 204, y: 80, w: 350, h: 50, title: "8 卡机内 HCCS 高速域（HCCL SP=8）", sub: "phaa_num=7 + AI_CPU 重叠（省 5.37 GiB）", fill: PALETTE.ctrlBg, stroke: PALETTE.ctrlStroke, textCol: "#312e81" });
+
+  // Right side compact comparison stack
+  nodes += nodeBox({ id: "hw_cmp910", x: 776, y: 74, w: 260, h: 78, title: "算力核与显存双扩容", sub: "20/40核 64G → 32/64核 96G (+50% HBM)", fill: PALETTE.cubeBg, stroke: PALETTE.cubeStroke });
+  nodes += nodeBox({ id: "hw_hbm", x: 776, y: 170, w: 260, h: 78, title: "布局范式翻转：废 NZ 立 ND", sub: "旧 910B NZ 重排在 950 直接报错崩溃", fill: PALETTE.failBg, stroke: PALETTE.failStroke, textCol: "#991b1b" });
+  nodes += nodeBox({ id: "hw_cube", x: 776, y: 266, w: 260, h: 78, title: "原生 MXFP8 / MXFP4 UOS", sub: "32元素 E8M0 块缩放，4-bit 提速 3.70×", fill: PALETTE.vecBg, stroke: PALETTE.vecStroke, textCol: "#134e4a" });
+  nodes += nodeBox({ id: "hw_gmwall", x: 776, y: 362, w: 260, h: 78, title: "算子栈选型反转", sub: "原生 SDPA > 旧 npu_fa；稀疏走 npu_bsa", fill: PALETTE.warnBg, stroke: PALETTE.warnStroke, textCol: "#92400e" });
+  nodes += nodeBox({ id: "hw_hccs", x: 776, y: 458, w: 260, h: 56, title: "PyTorch 2.13 初始化兜底", sub: "get_device_capability() None → (8, 0)", fill: PALETTE.memBg, stroke: PALETTE.memStroke });
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="PingFang SC, Microsoft YaHei, sans-serif">
+    <rect width="${W}" height="${H}" fill="${PALETTE.canvas}"/>
+    ${svgDefs()}
+    ${frames}
+    ${wires}
+    ${nodes}
+  </svg>`;
+}
+
+function buildDitSvg(mode = "fast") {
+  const W = 1080, H = 770;
+  const isFast = mode === "fast";
+  const isMx8 = mode === "mxfp8";
+  const isBase = mode === "base";
+
+  let frames = "";
+  let wires = "";
+  let nodes = "";
+
+  // Outer ×50 DiT Block dashed frame drawn FIRST
+  frames += `<rect x="44" y="48" width="940" height="644" rx="10" fill="${PALETTE.frameBg}" stroke="${PALETTE.frameStroke}" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="1002" y="374" font-size="16" font-weight="800" fill="${PALETTE.fg}">×50</text>
+    <text x="64" y="74" font-size="13" font-weight="800" fill="${PALETTE.fg}">${
+      isBase ? "S0_base：纯 BF16 基线 DiT Block（1400.68 ms/step · 69.84 GiB）" :
+      isMx8 ? "S2_2b：全 MXFP8 + npu_swiglu_mx_quant DiT Block（1152.68 ms/step · 51.00 GiB）" :
+      "S3_2b：速度冠军 DiT Block（468.69 ms/step · 42.03 GiB · DiT 2.98×）"
+    }</text>`;
+
+  const lx = 286;
+  const rx = 746;
+  const railL = 94;
+  const railR = 946;
+
+  // Trunk wires left lane (strictly bottom to top)
+  wires += wire([[lx, 712], [lx, 658]], PALETTE.wire, "arr-main");
+  wires += wire([[lx, 606], [lx, 572]], PALETTE.wire, "arr-main");
+  wires += wire([[lx, 520], [lx, 486]], PALETTE.wire, "arr-main");
+  wires += wire([[lx, 434], [lx, 400]], PALETTE.wire, "arr-main");
+  wires += wire([[lx, 348], [lx, 312]], PALETTE.wire, "arr-main");
+  wires += wire([[lx, 252], [lx, 218]], PALETTE.wire, "arr-main");
+  wires += wire([[lx, 166], [lx, 130]], PALETTE.wire, "arr-main");
+
+  // Residual 1 loop (forks at y=678 before Pre-Attn Norm -> left rail -> Add1 left edge)
+  wires += wire([[lx, 678], [railL, 678], [railL, 116], [lx - 14, 116]], PALETTE.wire, "arr-main");
+  wires += wireLabel(railL, 396, "Residual 1", PALETTE.muted, PALETTE.frameBg);
+
+  // Bridge from Add1 (left top) to FFN bottom (right bottom) cleanly through center gutter x=512
+  wires += wire([[lx + 14, 116], [512, 116], [512, 676], [rx, 676], [rx, 658]], PALETTE.wireAccent, "arr-blue", false, 1.6);
+  wires += wireLabel(512, 396, "进入 FFN 子层", PALETTE.wireAccent, PALETTE.frameBg);
+
+  // Right column FFN wires (bottom to top)
+  wires += wire([[rx, 606], [rx, 580], [660, 580], [660, 556]], PALETTE.wire, "arr-main");
+  wires += wire([[rx, 606], [rx, 580], [832, 580], [832, 556]], PALETTE.wire, "arr-main");
+  wires += wire([[660, 494], [660, 468], [712, 468], [712, 448]], PALETTE.wire, "arr-main");
+  wires += wire([[832, 494], [832, 468], [780, 468], [780, 448]], PALETTE.wire, "arr-main");
+  wires += wire([[rx, 386], [rx, 322]], PALETTE.wire, "arr-main");
+  wires += wire([[rx, 262], [rx, 204]], PALETTE.wire, "arr-main");
+  wires += wire([[rx, 176], [rx, 140]], PALETTE.wire, "arr-main");
+
+  // Residual 2 loop (forks at y=676 before Pre-FFN Norm -> right rail -> Add2 right edge)
+  wires += wire([[rx, 676], [railR, 676], [railR, 190], [rx + 14, 190]], PALETTE.wire, "arr-main");
+  wires += wireLabel(railR, 430, "Residual 2", PALETTE.muted, PALETTE.frameBg);
+
+  // Nodes: Input & Output
+  nodes += nodeBox({ id: "dit_in", x: lx - 140, y: 712, w: 280, h: 42, title: "输入隐状态 Hidden [B, S_local, 5376]", fill: PALETTE.memBg, stroke: PALETTE.memStroke });
+  nodes += nodeBox({ id: "dit_add2", x: rx - 145, y: 94, w: 290, h: 44, title: "Block 输出 → 下一层 / 末层解码头", sub: "50 层后接 Tiles ViT VAE (1.03 s)", fill: PALETTE.memBg, stroke: PALETTE.memStroke });
+
+  // Left lane nodes (w=308 gives ample padding for all titles)
+  nodes += nodeBox({
+    id: "dit_mod1", x: lx - 154, y: 606, w: 308, h: 50,
+    title: isBase ? "PyTorch RMSNorm + AdaLN" : "64-AIV 持久化 Triton RMS+AdaLN",
+    sub: isBase ? "多步小算子拆散发射" : "TILE=2048 融合 · 消除 HBM 往返",
+    fill: isBase ? "#ffffff" : PALETTE.vecBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.vecStroke
+  });
+  nodes += nodeBox({
+    id: "dit_qkv", x: lx - 154, y: 520, w: 308, h: 50,
+    title: isBase ? "QKV Linear（BF16）" : isMx8 ? "QKV Linear（MXFP8 + 共享输入量化）" : "QKV Linear（MXFP4 UOS · scale_alg=2）",
+    sub: isBase ? "原生 BF16 权重" : isMx8 ? "Block-32 E8M0 · 3D Scale" : "原生 ND 4-bit · 权重压缩 4×",
+    fill: isBase ? "#ffffff" : PALETTE.cubeBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.cubeStroke
+  });
+  nodes += nodeBox({
+    id: "dit_rope", x: lx - 154, y: 434, w: 308, h: 50,
+    title: isBase ? "PyTorch QK-Norm + Partial-RoPE" : "64-AIV Triton QK-RMS + Partial-RoPE",
+    sub: isBase ? "每步重算位置表" : "单算子 2.29× + 请求级 RoPE 缓存",
+    fill: isBase ? "#ffffff" : PALETTE.vecBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.vecStroke
+  });
+  nodes += nodeBox({
+    id: "dit_a2a1", x: lx - 154, y: 348, w: 308, h: 50,
+    title: isBase ? "SP=8 全量阻塞 All-to-All" : "SP=8 细粒度头分段 All-to-All",
+    sub: isBase ? "phaa_num=0（无重叠）" : "phaa_num=7 + HCCL AI_CPU + 设备同步",
+    fill: isBase ? "#ffffff" : PALETTE.ctrlBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.ctrlStroke
+  });
+  nodes += nodeBox({
+    id: "dit_attn", x: lx - 154, y: 252, w: 308, h: 58,
+    title: isFast ? "原生 npu_block_sparse_attention" : "原生 PyTorch BF16 SDPA",
+    sub: isFast ? "TND + int8 128×128 掩码 · sp=0.7 (2.92×)" : "12.63 ms/层（优胜于旧 npu_fa +3.67% 负例）",
+    fill: isFast ? PALETTE.cubeBg : "#ffffff", stroke: isFast ? PALETTE.cubeStroke : PALETTE.boxStroke, sw: isFast ? 2.0 : 1.5
+  });
+  nodes += nodeBox({
+    id: "dit_out", x: lx - 154, y: 166, w: 308, h: 50,
+    title: isBase ? "Out Proj (BF16) + Gate Mul" : isMx8 ? "Out Proj (MXFP8) + GateResidual" : "Out Proj (MXFP4 UOS) + GateResidual",
+    sub: isBase ? "分离执行" : "64-AIV Triton 融合门控与残差写入",
+    fill: isBase ? "#ffffff" : PALETTE.cubeBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.cubeStroke
+  });
+  nodes += opCircle("dit_add1", lx, 116, "+");
+
+  // Right lane nodes
+  nodes += nodeBox({
+    id: "dit_mod2", x: rx - 154, y: 606, w: 308, h: 50,
+    title: isBase ? "PyTorch RMSNorm + AdaLN" : "64-AIV 持久化 Triton RMS+AdaLN",
+    sub: isBase ? "Pre-FFN 归一化" : "TILE=2048 融合复用",
+    fill: isBase ? "#ffffff" : PALETTE.vecBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.vecStroke
+  });
+  nodes += nodeBox({
+    id: "dit_gateup", x: 582, y: 494, w: 156, h: 60,
+    title: "Gate Proj",
+    sub: isBase ? "BF16" : isMx8 ? "MXFP8 (1.96×)" : "MXFP4 UOS (3.70×)",
+    fill: isBase ? "#ffffff" : PALETTE.cubeBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.cubeStroke
+  });
+  nodes += nodeBox({
+    id: "dit_gateup", x: 754, y: 494, w: 156, h: 60,
+    title: "Up Proj",
+    sub: isBase ? "BF16" : isMx8 ? "MXFP8 · 半区对齐" : "MXFP4 UOS · 半区置换",
+    fill: isBase ? "#ffffff" : PALETTE.cubeBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.cubeStroke
+  });
+  nodes += nodeBox({
+    id: "dit_swiglu", x: rx - 154, y: 386, w: 308, h: 60,
+    title: isBase ? "SiLU(Gate) ⊙ Up（BF16）" : isMx8 ? "CANN 原生 npu_swiglu_mx_quant" : "权重预置换 npu_swiglu + mx_quant",
+    sub: isBase ? "未融合激活" : isMx8 ? "激活+MXFP8量化单核融合（2.05×）" : "因 CANN 9.3 融合核不支持 FP4 UOS (561002)",
+    fill: isBase ? "#ffffff" : isMx8 ? PALETTE.vecBg : PALETTE.warnBg,
+    stroke: isBase ? PALETTE.boxStroke : isMx8 ? PALETTE.vecStroke : PALETTE.warnStroke
+  });
+  nodes += nodeBox({
+    id: "dit_down", x: rx - 154, y: 262, w: 308, h: 58,
+    title: isBase ? "Down Proj (BF16) + Gate Mul" : isMx8 ? "Down Proj (MXFP8) + GateResidual" : "Down Proj (MXFP4 UOS) + GateResidual",
+    sub: isBase ? "28672 → 5376" : "3D E8M0 Scale + 64-AIV 融合门控",
+    fill: isBase ? "#ffffff" : PALETTE.cubeBg, stroke: isBase ? PALETTE.boxStroke : PALETTE.cubeStroke
+  });
+  nodes += opCircle("dit_add2", rx, 190, "+");
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="PingFang SC, Microsoft YaHei, sans-serif">
+    <rect width="${W}" height="${H}" fill="${PALETTE.canvas}"/>
+    ${svgDefs()}
+    ${frames}
+    ${wires}
+    ${nodes}
+  </svg>`;
+}
+
+function buildBsaSvg() {
+  const W = 1040, H = 520;
+  let frames = "";
+  let wires = "";
+  let nodes = "";
+
+  const lx = 260;
+
+  // Right visual frame drawn FIRST
+  frames += `<rect x="520" y="34" width="484" height="456" rx="10" fill="${PALETTE.frameBg}" stroke="${PALETTE.frameStroke}" stroke-width="1.4"/>
+    <text x="546" y="60" font-size="13.5" font-weight="800" fill="${PALETTE.fg}">128×128 块掩码矩阵示意（sp = 70%）</text>`;
+
+  // Wires left side (bottom to top)
+  wires += wire([[lx, 434], [lx, 398]], PALETTE.wire, "arr-main");
+  wires += wire([[lx, 336], [lx, 300]], PALETTE.wire, "arr-main");
+  wires += wire([[lx, 238], [lx, 202]], PALETTE.wireAccent, "arr-blue");
+  wires += wire([[422, 268], [518, 268]], PALETTE.wireAccent, "arr-blue", true);
+  wires += wireLabel(470, 250, "int8 掩码", PALETTE.wireAccent);
+  wires += wire([[lx, 128], [lx, 96]], PALETTE.wireGain, "arr-teal");
+
+  // Left pipeline nodes
+  nodes += nodeBox({ id: "bsa_in", x: 98, y: 434, w: 324, h: 56, title: "多模态 Q, K, V 序列张量（TND 布局）", sub: "拼接 [Text | Ref | Audio | Video] · 严禁 BNSD", fill: PALETTE.memBg, stroke: PALETTE.memStroke });
+  nodes += nodeBox({ id: "bsa_pool", x: 98, y: 336, w: 324, h: 60, title: "128×128 块均值池化与粗粒度打分", sub: "Q_blk @ K_blk^T · 按块快速估计全局注意力权重", fill: PALETTE.vecBg, stroke: PALETTE.vecStroke });
+  nodes += nodeBox({ id: "bsa_mask", x: 98, y: 238, w: 324, h: 60, title: "三区联合 int8 块掩码生成", sub: "稠密前缀 + 视频对角带 + Top-K（bool 报 EZ0019）", fill: PALETTE.ctrlBg, stroke: PALETTE.ctrlStroke });
+  nodes += nodeBox({ id: "bsa_core", x: 98, y: 128, w: 324, h: 72, title: "CANN 原生 npu_block_sparse_attention", sub: "sp=0: 109.7 dB · sp=0.5: 1.91× · sp=0.7: 2.92× · sp=0.8: 4.00×", fill: PALETTE.cubeBg, stroke: PALETTE.cubeStroke, sw: 2.0 });
+  nodes += nodeBox({ id: "bsa_pitfall", x: 98, y: 34, w: 324, h: 60, title: "输出回接主干（SP=8 DiT 提速 2.98×）", sub: "S2_3 1029 ms → S3_2b 469 ms（随机权重仅 -0.38 dB）", fill: PALETTE.vecBg, stroke: PALETTE.vecStroke });
+
+  const gx = 548, gy = 74, cell = 30, N = 10;
+  nodes += `<text x="${gx + cell * 1}" y="${gy + 12}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1d4ed8">前缀</text>
+    <text x="${gx + cell * 6}" y="${gy + 12}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${PALETTE.muted}">视频时空分块 Key（128 tokens / 块）</text>`;
+
+  const gridTop = gy + 22;
+  const topkCells = new Set(["2,6", "3,8", "4,7", "5,2", "6,3", "7,4", "8,5", "9,3", "9,6", "3,5", "6,9", "8,2"]);
+
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const x = gx + c * cell;
+      const y = gridTop + r * cell;
+      let fill = "#ffffff";
+      let stroke = "#e2e8f0";
+      if (r < 2 || c < 2) {
+        fill = "#dbeafe"; stroke = "#2563eb";
+      } else if (Math.abs(r - c) <= 1) {
+        fill = "#ccfbf1"; stroke = "#0f766e";
+      } else if (topkCells.has(`${r},${c}`)) {
+        fill = "#e0e7ff"; stroke = "#4f46e5";
+      }
+      nodes += `<rect x="${x}" y="${y}" width="${cell - 2}" height="${cell - 2}" rx="3" fill="${fill}" stroke="${stroke}" stroke-width="1.1"/>`;
+    }
+  }
+
+  const ly = gridTop + N * cell + 20;
+  nodes += `
+    <rect x="548" y="${ly}" width="14" height="14" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1.2"/>
+    <text x="570" y="${ly + 11}" font-size="11.5" fill="${PALETTE.fg}">全稠密多模态前缀（Text / Ref / Audio，保语义与口型）</text>
+    <rect x="548" y="${ly + 24}" width="14" height="14" rx="3" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="570" y="${ly + 35}" font-size="11.5" fill="${PALETTE.fg}">视频局部对角带（相邻帧时空连续性）</text>
+    <rect x="548" y="${ly + 48}" width="14" height="14" rx="3" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="570" y="${ly + 59}" font-size="11.5" fill="${PALETTE.fg}">动态 Top-K 远距块（白色 70% 零块硬件直接跳过）</text>
+  `;
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="PingFang SC, Microsoft YaHei, sans-serif">
+    <rect width="${W}" height="${H}" fill="${PALETTE.canvas}"/>
+    ${svgDefs()}
+    ${frames}
+    ${wires}
+    ${nodes}
+  </svg>`;
+}
+
+function buildQAttnSvg() {
+  const W = 1080, H2 = 650;
+  let frames = "";
+  let wires = "";
+  let nodes = "";
+
+  // Frames drawn FIRST so wires appear cleanly on top of frames and behind boxes
+  frames += `<rect x="24" y="24" width="656" height="602" rx="10" fill="${PALETTE.frameBg}" stroke="${PALETTE.frameStroke}" stroke-width="1.4" stroke-dasharray="6 4"/>
+    <text x="44" y="48" font-size="13.5" font-weight="800" fill="${PALETTE.fg}">类 Laser-VC-v6 近无损量化 Attention 数据流（自底向上）</text>
+    <text x="44" y="66" font-size="11" fill="${PALETTE.muted}">单算子 3.0σ 重离群值 75.99–82.68 dB（1 BF16 ULP）· 1,000 层仅损 -0.017 dB</text>`;
+
+  frames += `<rect x="700" y="24" width="356" height="602" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+    <text x="722" y="50" font-size="13.5" font-weight="800" fill="${PALETTE.fg}">为什么精度通关、速度却慢？演进路线</text>`;
+
+  // Wires drawn AFTER frames, BEFORE boxes
+  wires += wire([[124, 560], [124, 428]], PALETTE.wire, "arr-main");
+  wires += wire([[326, 560], [326, 524]], PALETTE.wire, "arr-main");
+  wires += wire([[536, 560], [536, 524]], PALETTE.wire, "arr-main");
+  wires += wire([[326, 468], [326, 428]], PALETTE.wireGain, "arr-teal");
+  wires += wire([[241, 366], [241, 326]], PALETTE.wireFail, "arr-red", true);
+  wires += wireLabel(241, 346, "GM 落盘 (Triton)", PALETTE.wireFail, PALETTE.frameBg);
+  wires += wire([[241, 264], [241, 244], [320, 244], [320, 226]], PALETTE.wireFail, "arr-red", true);
+  wires += wire([[500, 468], [500, 226]], PALETTE.wireGain, "arr-teal");
+  wires += wireLabel(500, 346, "V' = V - μ_V", PALETTE.wireGain, PALETTE.frameBg);
+  wires += wire([[385, 164], [385, 132]], PALETTE.wire, "arr-main");
+  // mean(V) skip rail along right x=654 from V-Smooth -> Out right edge
+  wires += wire([[626, 495], [654, 495], [654, 107], [562, 107]], PALETTE.wireAccent, "arr-blue", true);
+  wires += wireLabel(610, 107, "+ μ_V", PALETTE.wireAccent, PALETTE.frameBg);
+
+  // Right-side progression arrows
+  wires += wire([[878, 154], [878, 174]], PALETTE.wireFail, "arr-red");
+  wires += wire([[878, 256], [878, 294]], PALETTE.wire, "arr-main");
+  wires += wire([[878, 434], [878, 478]], PALETTE.wireGain, "arr-teal");
+
+  // Left-side boxes
+  nodes += nodeBox({ id: "qa_cube1", x: 56, y: 560, w: 136, h: 44, title: "Q（BF16）", fill: PALETTE.memBg, stroke: PALETTE.memStroke });
+  nodes += nodeBox({ id: "qa_ksmooth", x: 226, y: 560, w: 200, h: 44, title: "K（3.0σ 重离群值）", fill: PALETTE.memBg, stroke: PALETTE.memStroke });
+  nodes += nodeBox({ id: "qa_vsmooth", x: 446, y: 560, w: 180, h: 44, title: "V（2.5σ 直流偏置）", fill: PALETTE.memBg, stroke: PALETTE.memStroke });
+
+  nodes += nodeBox({ id: "qa_ksmooth", x: 226, y: 468, w: 200, h: 54, title: "K-Smooth（K - μ_K）", sub: "Softmax 平移不变 · 零误差", fill: PALETTE.vecBg, stroke: PALETTE.vecStroke });
+  nodes += nodeBox({ id: "qa_vsmooth", x: 446, y: 468, w: 180, h: 54, title: "V-Smooth（V - μ_V）", sub: "联合平滑净赚 +24.8 dB", fill: PALETTE.vecBg, stroke: PALETTE.vecStroke });
+
+  nodes += nodeBox({ id: "qa_cube1", x: 56, y: 366, w: 370, h: 60, title: "Cube1：量化 Q × K'（tl.dot_scaled MXFP8 / INT8）", sub: "Block-32 E8M0（0 误差）· 必锁 BM=64 避开 A5 多缓冲竞态", fill: PALETTE.cubeBg, stroke: PALETTE.cubeStroke, sw: 1.8 });
+  nodes += nodeBox({ id: "qa_softmax", x: 56, y: 264, w: 370, h: 60, title: "Vector：FP32 Online Softmax → 7-bit 无符号 P", sub: "P ∈ [0, 125] 免零点偏移与 V-bias · FP32→INT8 转型耗时瓶颈", fill: PALETTE.vecBg, stroke: PALETTE.vecStroke, sw: 1.8 });
+  nodes += nodeBox({ id: "qa_cube2", x: 210, y: 164, w: 350, h: 60, title: "Cube2：P × V'（INT8-PV7 / FP8 / BF16）", sub: "单算子 82.68 dB（INT8-PV7）/ 75.99 dB（MXFP8）", fill: PALETTE.cubeBg, stroke: PALETTE.cubeStroke, sw: 1.8 });
+  nodes += nodeBox({ id: "qa_cube2", x: 210, y: 84, w: 350, h: 46, title: "最终输出：O = P × V' + μ_V（+ 均值无损回加）", sub: "SP=8 1,000 层累积仅损 -0.017 dB", fill: PALETTE.ctrlBg, stroke: PALETTE.ctrlStroke });
+
+  // Right-side boxes (cleanly spaced with sub2 support, zero overlap)
+  nodes += nodeBox({ id: "qa_wall", x: 722, y: 74, w: 312, h: 80, title: "现状：Triton-Ascend 3.6.0 原型", sub: "mxfp8 18.4 ms vs CANN SDPA 12.64 ms (+19.4%)", fill: PALETTE.failBg, stroke: PALETTE.failStroke, textCol: "#991b1b" });
+  nodes += nodeBox({ id: "qa_wall", x: 722, y: 176, w: 312, h: 80, title: "实测定位两项编译器开销", sub: "① Cube↔Vector 经 GM 落盘 ~4 ms", sub2: "② 核内 FP32→INT8/FP8 向量转型 +10–13 ms", fill: PALETTE.warnBg, stroke: PALETTE.warnStroke, textCol: "#92400e" });
+  nodes += nodeBox({ id: "qa_cube1", x: 722, y: 296, w: 312, h: 138, title: "本轮已扫清的全部算法与编译器地雷", sub: "K/V-Smooth (+24.8 dB) · 7-bit P∈[0,125] · BM=64", sub2: "全链路 INT8 1,000 层仅差 -0.017 dB，精度彻底闭环", fill: PALETTE.frameBg, stroke: PALETTE.boxStroke });
+  nodes += nodeBox({ id: "qa_future", x: 722, y: 480, w: 312, h: 120, title: "下一步：Ascend C (bisheng) Fixpipe→UB", sub: "消除 GM 落盘 + 原生矢量量化指令", sub2: "复用本轮无损配方 → 目标打穿 12.64 ms 稠密 SDPA", fill: PALETTE.vecBg, stroke: PALETTE.vecStroke, sw: 2.0, textCol: "#134e4a" });
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H2}" viewBox="0 0 ${W} ${H2}" font-family="PingFang SC, Microsoft YaHei, sans-serif">
+    <rect width="${W}" height="${H2}" fill="${PALETTE.canvas}"/>
+    ${svgDefs()}
+    ${frames}
+    ${wires}
+    ${nodes}
+  </svg>`;
+}
+
+const CAPTIONS = {
+  hw: "展示 Ascend 950 DT（32 AIC + 64 AIV / 96 GiB ND HBM）片内数据通路，以及从 910B3 迁到 950 DT 的 5 项代际翻转。",
+  dit: "严格自底向上单层 DiT Block 数据流（×50 层），可切换 S0 基线、S3_2b 速度冠军与 S2_2b 全 MXFP8 动态对比算子形态。",
+  bsa: "CANN 9.3 原生 npu_block_sparse_attention 原理：TND + int8 128×128 三区联合掩码（前缀全稠密 + 对角带 + Top-K）。",
+  qattn: "类 Laser-VC-v6 近无损量化 Attention 数学与片上数据流，直观标出 Triton-Ascend 3.6.0 的 GM 性能墙与 Ascend C 直通演进。"
+};
+
+let currentDiagram = "hw";
+let currentDitMode = "fast";
+
+function renderCurrentSvg() {
+  const host = document.getElementById("svgHost");
+  const ditWrap = document.getElementById("ditModeWrap");
+  const cap = document.getElementById("diagramCaption");
+  cap.textContent = CAPTIONS[currentDiagram];
+  ditWrap.style.display = currentDiagram === "dit" ? "inline-flex" : "none";
+
+  let svgStr = "";
+  if (currentDiagram === "hw") svgStr = buildHwSvg();
+  else if (currentDiagram === "dit") svgStr = buildDitSvg(currentDitMode);
+  else if (currentDiagram === "bsa") svgStr = buildBsaSvg();
+  else svgStr = buildQAttnSvg();
+
+  host.innerHTML = svgStr;
+
+  const firstKey = currentDiagram === "hw" ? "hw_cube" : currentDiagram === "dit" ? "dit_attn" : currentDiagram === "bsa" ? "bsa_core" : "qa_softmax";
+  selectNode(firstKey);
+
+  host.querySelectorAll(".flow-node").forEach(el => {
+    el.addEventListener("click", () => selectNode(el.getAttribute("data-node")));
+  });
+}
+
+function selectNode(nodeId) {
+  const info = NODE_INFO[nodeId];
+  if (!info) return;
+  document.querySelectorAll("#svgHost .flow-node").forEach(n => {
+    n.classList.toggle("is-selected", n.getAttribute("data-node") === nodeId);
+  });
+  document.getElementById("inspTitle").textContent = info.title;
+  document.getElementById("inspSpec").textContent = info.spec;
+  document.getElementById("inspDesc").textContent = info.desc;
+}
+
+document.querySelectorAll("[data-diagram]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-diagram]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    currentDiagram = btn.getAttribute("data-diagram");
+    renderCurrentSvg();
+  });
+});
+
+document.querySelectorAll("[data-ditmode]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-ditmode]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    currentDitMode = btn.getAttribute("data-ditmode");
+    renderCurrentSvg();
+  });
+});
+
+document.getElementById("exportSvgBtn").addEventListener("click", () => {
+  const svgEl = document.querySelector("#svgHost svg");
+  if (!svgEl) return;
+  const blob = new Blob([svgEl.outerHTML], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `ascend950dt-${currentDiagram}${currentDiagram === "dit" ? "-" + currentDitMode : ""}.svg`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+/* WATERFALL CHART DATA */
+const WATERFALL = [
+  { tag: "S0_base", sub: "纯 BF16 基线", dit: 28.075, vae: 10.679, text: 1.678, other: 1.291, e2e: 41.723, ratio: "1.00×", slow: false },
+  { tag: "S1_4_phaa7", sub: "融合 + SP 重叠", dit: 26.980, vae: 10.589, text: 1.803, other: 1.211, e2e: 40.583, ratio: "1.03×", slow: false },
+  { tag: "S1_5_vae_tiles", sub: "+ Tiles VAE (ND)", dit: 26.936, vae: 1.033, text: 1.903, other: 1.162, e2e: 31.034, ratio: "1.34×", slow: false },
+  { tag: "S2_1_int8", sub: "+ INT8 W8A8 ND", dit: 23.159, vae: 0.972, text: 2.210, other: 1.357, e2e: 27.698, ratio: "1.51×", slow: false },
+  { tag: "S2_2b_mxfp8", sub: "+ MXFP8 + swiglu_mx", dit: 23.109, vae: 1.122, text: 2.023, other: 1.156, e2e: 27.410, ratio: "1.52×", slow: false },
+  { tag: "S2_3_mxfp4_uos", sub: "+ MXFP4 UOS 300层", dit: 20.669, vae: 1.165, text: 1.668, other: 1.153, e2e: 24.655, ratio: "1.69×", slow: false },
+  { tag: "S3_2_bsa_sp50", sub: "+ npu_bsa 50%", dit: 12.666, vae: 1.046, text: 2.019, other: 1.153, e2e: 16.884, ratio: "2.47×", slow: false },
+  { tag: "S3_2b_bsa_sp70", sub: "+ npu_bsa 70%", dit: 9.454, vae: 0.982, text: 1.635, other: 1.150, e2e: 13.221, ratio: "3.16×", slow: false },
+  { tag: "S3_4_champion", sub: "+ 文本编码器常驻", dit: 9.894, vae: 1.126, text: 0.148, other: 1.161, e2e: 12.329, ratio: "3.38×", slow: false },
+  { tag: "S3_3c_int8pv7", sub: "Triton INT8-PV7 (对照)", dit: 41.293, vae: 1.185, text: 1.872, other: 1.136, e2e: 45.486, ratio: "0.92×", slow: true }
+];
+
+function renderWaterfall() {
+  const maxVal = 46.0;
+  const host = document.getElementById("waterfallChart");
+  host.innerHTML = WATERFALL.map(r => {
+    const pDit = (r.dit / maxVal * 100).toFixed(2);
+    const pVae = (r.vae / maxVal * 100).toFixed(2);
+    const pTxt = (r.text / maxVal * 100).toFixed(2);
+    const pOth = (r.other / maxVal * 100).toFixed(2);
+    return `<div class="bar-row">
+      <div class="bar-label">${esc(r.tag)}<span class="bar-sub">${esc(r.sub)}</span></div>
+      <div class="bar-track" title="DiT ${r.dit.toFixed(2)}s / VAE ${r.vae.toFixed(2)}s / Text ${r.text.toFixed(2)}s">
+        <div class="bar-seg" style="width:${pDit}%;background:#1d4ed8"></div>
+        <div class="bar-seg" style="width:${pVae}%;background:#0d9488"></div>
+        <div class="bar-seg" style="width:${pTxt}%;background:#6366f1"></div>
+        <div class="bar-seg" style="width:${pOth}%;background:#94a3b8"></div>
+      </div>
+      <div class="bar-meta">${r.e2e.toFixed(2)} s<span class="${r.slow ? 'is-slow' : ''}">${r.ratio}</span></div>
+    </div>`;
+  }).join("");
+}
+
+/* 17-RUN FULL TABLE DATA */
+const BENCH_ROWS = [
+  { cat: "gain", tag: "S0_base", desc: "纯 BF16 SDPA + BF16 GEMM，未融合 RMSNorm，legacy VAE", e2e: "41.723 (1.00×)", dit: "28.045", med: "1400.68", vae: "10.679", mem: "69.84 / 73.62", psnr: "120.00 / 120.00", cls: "status-base", verdict: "锁定基线" },
+  { cat: "gain", tag: "S1_1_rmsnorm_rope", desc: "+ npu_rms_norm + 64-AIV Triton QK-RMS/Partial-RoPE + RoPE 缓存", e2e: "41.227 (1.01×)", dit: "27.576", med: "1377.81", vae: "10.694", mem: "69.84 / 73.62", psnr: "79.98 / 73.18", cls: "status-gain", verdict: "保留 (-22.9ms)" },
+  { cat: "gain", tag: "S1_2_swiglu_mod", desc: "+ 权重置换 npu_swiglu + 64-AIV Triton RMS+AdaLN / GateResidual", e2e: "41.415 (1.01×)", dit: "27.119", med: "1354.83", vae: "10.726", mem: "69.84 / 73.60", psnr: "78.89 / 70.75", cls: "status-gain", verdict: "保留 (-45.9ms)" },
+  { cat: "bad",  tag: "S1_3_atten_npu_fa", desc: "S1_2 + 显式切旧版 npu_fusion_attention", e2e: "41.773 (1.00×)", dit: "28.109", med: "1404.57", vae: "10.650", mem: "69.84 / 73.60", psnr: "78.89 / 70.73", cls: "status-fail", verdict: "淘汰 (+49.7ms)" },
+  { cat: "gain", tag: "S1_4_phaa7_aicpu", desc: "S1_2 + SP 头分段 phaa_num=7 + HCCL AI_CPU + 设备同步", e2e: "40.583 (1.03×)", dit: "26.931", med: "1344.53", vae: "10.589", mem: "69.84 / 77.31", psnr: "78.89 / 70.75", cls: "status-gain", verdict: "保留 (最优重叠)" },
+  { cat: "bad",  tag: "S1_4b_phaa2_aicpu", desc: "同 S1_4 仅改粗分段 phaa_num=2", e2e: "40.143 (1.04×)", dit: "27.033", med: "1350.46", vae: "10.550", mem: "69.84 / 82.69", psnr: "78.89 / 70.75", cls: "status-warn", verdict: "淘汰 (+5.4G显存)" },
+  { cat: "gain", tag: "S1_5_vae_tiles", desc: "S1_4 + Tiles ViT Video VAE（跳过 FRACTAL_NZ 走 ND）", e2e: "31.034 (1.34×)", dit: "26.876", med: "1342.66", vae: "1.033", mem: "68.39 / 77.30", psnr: "78.89 / 70.75", cls: "status-gain", verdict: "保留 (VAE 10.3×)" },
+  { cat: "gain", tag: "S2_1_int8", desc: "S1_5 + INT8 W8A8 ND GEMM + 共享 QKV 输入量化", e2e: "27.698 (1.51×)", dit: "23.099", med: "1155.17", vae: "0.972", mem: "50.45 / 59.49", psnr: "73.51 / 60.25", cls: "status-gain", verdict: "保留 (高精度8b)" },
+  { cat: "gain", tag: "S2_2_mxfp8", desc: "S1_5 + 原生 MXFP8 GEMM + 共享 QKV + npu_swiglu", e2e: "27.316 (1.53×)", dit: "23.117", med: "1156.12", vae: "1.071", mem: "51.00 / 60.24", psnr: "67.94 / 51.05", cls: "status-gain", verdict: "保留" },
+  { cat: "gain", tag: "S2_2b_swiglu_mx", desc: "S2_2 + CANN 9.3 原生融合 npu_swiglu_mx_quant（50层）", e2e: "27.410 (1.52×)", dit: "23.059", med: "1152.68", vae: "1.122", mem: "51.00 / 60.32", psnr: "67.93 / 51.05", cls: "status-gain", verdict: "保留 (8b最快)" },
+  { cat: "gain", tag: "S2_3_mxfp4_uos", desc: "S1_5 + 原生 MXFP4 UOS（scale_alg=2，全 300 线性层）", e2e: "24.655 (1.69×)", dit: "20.613", med: "1029.37", vae: "1.165", mem: "42.03 / 51.26", psnr: "57.92 / 40.14", cls: "status-gain", verdict: "保留 (4b最优)" },
+  { cat: "bad",  tag: "S2_4_mxfp4_dual", desc: "S1_5 + MXFP4 Dual-Scale 双级缩放", e2e: "26.098 (1.60×)", dit: "21.969", med: "1097.92", vae: "1.054", mem: "42.18 / 51.68", psnr: "57.43 / 39.63", cls: "status-fail", verdict: "淘汰 (慢+68.6ms)" },
+  { cat: "gain", tag: "S3_2_bsa_sp50", desc: "S2_3 + 原生 npu_block_sparse_attention（sp=0.50）", e2e: "16.884 (2.47×)", dit: "12.626", med: "629.17", vae: "1.046", mem: "42.03 / 49.05", psnr: "57.82 / 40.00", cls: "status-gain", verdict: "保留 (DiT 2.22×)" },
+  { cat: "gain", tag: "S3_2b_bsa_sp70", desc: "S2_3 + 原生 npu_block_sparse_attention（sp=0.70）", e2e: "13.221 (3.16×)", dit: "9.426", med: "468.69", vae: "0.982", mem: "42.03 / 45.99", psnr: "57.54 / 39.65", cls: "status-gain", verdict: "保留 (DiT 2.98×)" },
+  { cat: "gain", tag: "S3_4_champion", desc: "S3_2b + 50 层文本编码器全常驻 NPU（1.635→0.148 s）", e2e: "12.329 (3.38×)", dit: "9.864", med: "493.57", vae: "1.126", mem: "51.72 / 54.95", psnr: "57.54 / 39.65", cls: "status-gain", verdict: "速度冠军 (3.38×)" },
+  { cat: "qattn", tag: "S3_3a_vc_mxfp8", desc: "BF16 GEMM + Triton tl.dot_scaled MXFP8 K/V-Smooth Attn", e2e: "36.464 (1.14×)", dit: "32.111", med: "1603.52", vae: "0.982", mem: "68.39 / 76.55", psnr: "66.05 / 46.98", cls: "status-warn", verdict: "精度达标/GM受限" },
+  { cat: "qattn", tag: "S3_3b_all_mxfp8", desc: "全链路 MXFP8（MXFP8 GEMM + swiglu_mx + MXFP8 Attn）", e2e: "32.561 (1.28×)", dit: "27.708", med: "1383.40", vae: "1.222", mem: "51.00 / 59.60", psnr: "64.16 / 45.64", cls: "status-warn", verdict: "全链路MXFP8闭环" },
+  { cat: "qattn", tag: "S3_3c_int8_pv7", desc: "INT8 GEMM + 7-bit 无符号 INT8-PV（P∈[0,125]）+ K/V-Smooth", e2e: "45.486 (0.92×)", dit: "41.254", med: "2060.38", vae: "1.185", mem: "50.45 / 55.86", psnr: "73.50 / 60.24", cls: "status-warn", verdict: "近无损 (-0.017dB)" }
+];
+
+function renderTable(filter = "all") {
+  const rows = filter === "all" ? BENCH_ROWS : BENCH_ROWS.filter(r => r.cat === filter);
+  document.getElementById("benchBody").innerHTML = rows.map(r => `<tr>
+    <td><code>${esc(r.tag)}</code></td>
+    <td>${esc(r.desc)}</td>
+    <td class="num">${esc(r.e2e)}</td>
+    <td class="num">${esc(r.dit)}s / ${esc(r.med)}ms</td>
+    <td class="num">${esc(r.vae)}</td>
+    <td class="num">${esc(r.mem)}</td>
+    <td class="num">${esc(r.psnr)}</td>
+    <td><span class="status ${r.cls}">${esc(r.verdict)}</span></td>
+  </tr>`).join("");
+}
+
+document.querySelectorAll("#tableFilter button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#tableFilter button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    renderTable(btn.getAttribute("data-filter"));
+  });
+});
+
+renderCurrentSvg();
+renderWaterfall();
+renderTable("all");
+</script>
+</body>
+</html>

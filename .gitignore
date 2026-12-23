@@ -21,3 +21,7 @@ weights/
 model-cache/
 outputs/
 logs/
+!experimental/h3_attn_a5/logs/
+!experimental/h3_attn_a5/logs/**
+experimental/h3_attn_a5/**/build/
+experimental/h3_attn_a5/**/*.so

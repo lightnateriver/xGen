@@ -1,0 +1,23 @@
+exp_id,stage,impl,qk_fmt,softmax_fmt,pv_fmt,shape,latency_ms,p90_ms,speedup_vs_12p63,tflops,aic_util_pct,aiv_util_pct,sqnr_d0_db,sqnr_d1_db,sqnr_d2_db,psnr_d2_db,cos_minh_d2,bias_d2,pad_leak_d3,gate_status,decision,note
+EXP-M0-01,M0,cann_bf16,BF16,FP32,BF16,1x7x16384x128,2.374,2.379,,405.20,,,52.82,56.66,55.63,73.64,0.999998,1.30e-06,0.0e+00,PASS,BASELINE,CANN 9.3.0.P253 BF16 sweep on 950DT npu:0
+EXP-M0-01,M0,cann_bf16,BF16,FP32,BF16,1x7x38000x128,12.647,12.697,0.999,409.23,98.8,86.3,52.82,56.66,55.63,73.64,0.999998,1.30e-06,0.0e+00,PASS,BASELINE,msprof 6-iter burst (fixpipe=95.3% mte2=87.2%)
+EXP-M0-01-THRM,M0,cann_bf16,BF16,FP32,BF16,1x7x38000x128,14.649,14.851,0.862,353.30,,,52.82,56.66,55.63,73.64,0.999998,1.30e-06,0.0e+00,PASS,BASELINE,15-iter sustained sweep (394W thermal steady state)
+EXP-M0-01-THRM,M0,cann_bf16,BF16,FP32,BF16,1x7x49152x128,24.187,24.681,,358.00,,,52.82,56.66,55.63,73.64,0.999998,1.30e-06,0.0e+00,PASS,BASELINE,15-iter sustained sweep
+EXP-M0-01-THRM,M0,cann_bf16,BF16,FP32,BF16,1x7x76000x128,58.223,58.765,,355.50,,,52.82,56.66,55.63,73.64,0.999998,1.30e-06,0.0e+00,PASS,BASELINE,15-iter sustained sweep
+EXP-M1-01,M1,h3_fa_bf16_s128_hp,BF16,FP32,BF16,1x7x16384x128,2.320,2.322,,414.70,,,52.82,55.55,55.45,79.40,0.999998,3.09e-07,0.0e+00,PASS,KEEP,1.013x faster than CANN BF16 (2.351ms); bit-exact 240dB
+EXP-M1-01,M1,h3_fa_bf16_s128_hp,BF16,FP32,BF16,1x7x38000x128,12.457,12.519,1.014,415.47,98.9,85.8,52.82,55.55,55.45,79.40,0.999998,3.09e-07,0.0e+00,PASS,KEEP,Beats CANN 12.647ms (-1.5%) with 98.9% AIC MAC on 950DT npu:0
+
+EXP-M3-01,M3,h3_fa_fp8_dn_base_ps1,FP8_E4M3,FP32,FP8_E4M3,1x7x8192x128,,,,,,25.42,23.91,27.05,51.00,0.999327,1.07e-03,0.0e+00,KILL,REVERT,Stock pScale=1.0 underflows FP8 P tail (-7.3dB vs pScale=256)
+EXP-M3-02,M3,h3_fa_fp8_dn_base_ps256,FP8_E4M3,FP32,FP8_E4M3,1x7x16384x128,1.686,1.687,,570.50,,,24.25,31.27,34.85,58.80,0.999816,1.11e-05,0.0e+00,PASS,KEEP,Calib(K/V-Smooth+H128)+pScale=256; 1.391x vs CANN 2.346ms on 950DT npu:0
+EXP-M3-02,M3,h3_fa_fp8_dn_base_ps256,FP8_E4M3,FP32,FP8_E4M3,1x7x38000x128,9.207,9.231,1.374,562.07,74.4,94.3,24.25,31.27,34.85,58.80,0.999816,1.11e-05,0.0e+00,PASS,KEEP,msprof burst: 1.374x vs CANN 12.647ms; AIV-bound (vec=94.3% fixpipe=90.3% mac=74.4%)
+EXP-M3-02-THRM,M3,h3_fa_fp8_dn_base_ps256,FP8_E4M3,FP32,FP8_E4M3,1x7x38000x128,10.205,10.662,1.463,507.20,,,24.25,31.27,34.85,58.80,0.999816,1.11e-05,0.0e+00,PASS,KEEP,Thermal-matched interleaved vs CANN 14.934ms (1.463x)
+EXP-M3-02-THRM,M3,h3_fa_fp8_dn_base_ps256,FP8_E4M3,FP32,FP8_E4M3,1x7x49152x128,17.786,18.004,,486.80,,,24.25,31.27,34.85,58.80,0.999816,1.11e-05,0.0e+00,PASS,KEEP,Thermal-matched interleaved vs CANN 24.814ms (1.395x)
+EXP-M3-02-THRM,M3,h3_fa_fp8_dn_base_ps256,FP8_E4M3,FP32,FP8_E4M3,1x7x76000x128,43.010,43.024,,481.30,,,24.25,31.27,34.85,58.80,0.999816,1.11e-05,0.0e+00,PASS,KEEP,Thermal-matched interleaved vs CANN 58.934ms (1.370x)
+EXP-M3-03,M3,h3_fa_fp8_dn_fixdeq_f32,FP8_E4M3,FP32,FP8_E4M3,1x7x38000x128,12.133,12.154,1.042,426.52,53.7,61.0,24.25,31.27,34.83,58.78,0.999816,1.04e-05,0.0e+00,PASS,REVERT,2x subBlockId QF322F32_PRE cut AIV 8.68->7.40ms but serialized FP32 Fixpipe 8.31->11.33ms (-2.93ms)
+EXP-M3-04,M3,h3_fa_hif8_dn_q32768,HiFP8,FP32,HiFP8,1x7x38000x128,12.408,12.426,,417.10,,,14.43,19.24,22.77,46.72,0.995998,2.59e-04,0.0e+00,KILL,REVERT,Scaling amax to HiFP8 qmax=32768 pushes data into 1-bit mantissa tail (-12dB vs E4M3)
+
+EXP-M4-01,M4,h3_fa_hif8_dn_f16sm,HiFP8,FP16_128w,HiFP8,1x7x16384x128,1.650,1.652,,583.10,,,24.31,31.45,34.62,58.57,0.999804,1.31e-04,0.0e+00,PASS,KEEP,100% 128-wide FP16 DN Softmax (bare vexp+1-step Cast<hif8,f16>)+QF322F16_PRE+BMM2 DB; 1.451x vs CANN 2.394ms
+EXP-M4-01,M4,h3_fa_hif8_dn_f16sm,HiFP8,FP16_128w,HiFP8,1x7x38000x128,8.750,8.753,1.445,591.50,74.6,73.2,24.31,31.45,34.62,58.57,0.999804,1.31e-04,0.0e+00,PASS,KEEP,msprof burst: AIV dropped 8.68->6.41ms (<MAC 6.53ms!); now Fixpipe-bound (85.0% = 7.44ms); thermal 9.949ms vs CANN 14.617ms (1.469x)
+EXP-M4-02,M4,h3_fa_fp8_dn_f16sm,FP8_E4M3,FP16_Max_F32Exp,FP8_E4M3,1x7x38000x128,8.836,8.840,1.431,585.70,73.8,83.3,24.25,31.26,34.81,58.76,0.999816,7.44e-06,0.0e+00,PASS,KEEP,msprof burst: Fixpipe-bound (84.9% = 7.50ms); thermal 10.035ms vs CANN 14.617ms (1.457x); lossless -0.04dB vs FP32 SM
+EXP-M4-03-PRE,M4,h3_fa_hif8_nz512_proto,HiFP8,FP16_NZ512,HiFP8,1x7x16384x128,1.344,1.346,,716.10,,,,,,,,,,WIP,PROTO,CO2Layout::NZ + BN=512 broke Fixpipe wall: 1.767x vs CANN 2.374ms (accuracy fix v4 written, pending SSH compile)
+EXP-M4-03-PRE,M4,h3_fa_hif8_nz512_proto,HiFP8,FP16_NZ512,HiFP8,1x7x37888x128,7.125,7.199,1.765,722.10,89.7,89.3,,,,,,,,,WIP,PROTO,msprof burst: Fixpipe 7.44->5.84ms (81.9%), AIC MAC 89.7% (6.39ms), AIV 89.3% (6.36ms); thermal 8.788ms vs CANN 14.675ms (1.670x)

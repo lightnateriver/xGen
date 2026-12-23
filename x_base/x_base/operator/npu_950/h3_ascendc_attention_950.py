@@ -8,7 +8,9 @@ Keeps xGen core untouched: only activated when ``--atten npu_fa`` is paired with
   - ``h3_fp8``         : M3/M4 Dual FP8 E4M3 + FP32 DN Softmax (qmax=448, pScale=256, 9.21 ms / 562 TF/s)
   - ``h3_fp8_f16sm``   : M4.1 Dual FP8 E4M3 + FP16 Max/ExpSub (qmax=448, pScale=256, 8.84 ms / 586 TF/s)
   - ``h3_hif8_f16sm``  : M4.1 Dual HiFP8 + 128-wide FP16 DN Softmax (qmax=16, pScale=16, 8.75 ms / 592 TF/s)
-  - ``h3_hif8_nz512``  : M4.2 Dual HiFP8 + NZ-512 (qmax=16, pScale=16, v_block=512, WIP v4 ~7.13 ms / 722 TF/s)
+  - ``h3_hif8_nz512``  : M4.2 Dual HiFP8 + NZ-512 (qmax=16, pScale=16, v_block=512, 7.05 ms / 734 TF/s, 34.62 dB)
+  - ``h3_m5_mxfp4_qk`` : M5.3 MXFP4_E2M1 UOS QK x HiFP8 PV + 1-Blk Prefix-HiFP8 + Spec 1-Pass (6.66 ms / 778 TF/s, 27.18 dB)
+  - ``h3_m6_dual_mxfp4``: M6 Dual MXFP4_E2M1 + 1-Blk Prefix-HiFP8 + Zero-VSELR + Spec 1-Pass (5.95-6.19 ms / 837-874 TF/s, 24.62 dB)
 
 Optional env vars:
   - ``XGEN_950_H3_ATTN_SO_DIR``      : Override directory containing built ``h3_fa_*_ext*.so``.
@@ -39,6 +41,8 @@ H3_ASCENDC_FA_MODES = frozenset({
     "h3_fp8_f16sm",
     "h3_hif8_f16sm",
     "h3_hif8_nz512",
+    "h3_m5_mxfp4_qk",
+    "h3_m6_dual_mxfp4",
 })
 
 _EXT_CACHE: dict[str, Any] = {}
@@ -199,6 +203,61 @@ def npu950_h3_ascendc_attention(
         k_q, dk = _quantize_block_8bit(k, 256, 16.0, use_hif8=True)
         v_q, dv = _quantize_block_8bit(v, 512, 16.0, use_hif8=True)
         out = ext.forward(q_q, k_q, v_q, dq, dk, dv, 16.0, attn_scale, 3, cores)
+    elif mode == "h3_m5_mxfp4_qk":
+        import torch_npu
+        ext = _load_ext("h3_fa_m5_ext", "m5_mxfp4_qk")
+        q_fp4, q_s = torch_npu.npu_dynamic_mx_quant(
+            q, axis=-1, round_mode="rint", dst_type=torch_npu.float4_e2m1fn_x2,
+            block_size=32, scale_alg=2, dst_type_max=7.25)
+        k_fp4, k_s = torch_npu.npu_dynamic_mx_quant(
+            k, axis=-1, round_mode="rint", dst_type=torch_npu.float4_e2m1fn_x2,
+            block_size=32, scale_alg=2, dst_type_max=7.25)
+        # Match M5.3 default zero-VSELR output order [0,16, 1,17, ..., 15,31] on full 32-row chunks
+        v_in = v
+        if os.environ.get("H3_M5_V_PERM32", "1") == "1":
+            n_full32 = Sk // 32
+            if n_full32 > 0:
+                perm32 = torch.empty(32, dtype=torch.long, device=v.device)
+                perm32[0::2] = torch.arange(0, 16, device=v.device)
+                perm32[1::2] = torch.arange(16, 32, device=v.device)
+                v_main = v[:, :, :n_full32 * 32, :].view(B, H, n_full32, 32, D)[:, :, :, perm32, :].reshape(B, H, n_full32 * 32, D)
+                v_in = torch.cat([v_main, v[:, :, n_full32 * 32:, :]], dim=2).contiguous() if n_full32 * 32 < Sk else v_main.contiguous()
+        v_q, dv = _quantize_block_8bit(v_in, 512, 16.0, use_hif8=True)
+        pf_s2 = min(512, Sk)
+        q_pref, dq_pref = _quantize_block_8bit(q, 128, 16.0, use_hif8=True)
+        k_pref, dk_pref = _quantize_block_8bit(k[:, :, :pf_s2, :].contiguous(), 256, 16.0, use_hif8=True)
+        out = ext.forward_prefix(
+            q_fp4.contiguous(), q_s.contiguous(), k_fp4.contiguous(), k_s.contiguous(),
+            v_q, dv, q_pref, k_pref, dq_pref, dk_pref, 16.0, attn_scale, cores)
+    elif mode == "h3_m6_dual_mxfp4":
+        import torch_npu
+        ext = _load_ext("h3_fa_m6_ext", "m6_dual_mxfp4")
+        q_fp4, q_s = torch_npu.npu_dynamic_mx_quant(
+            q, axis=-1, round_mode="rint", dst_type=torch_npu.float4_e2m1fn_x2,
+            block_size=32, scale_alg=2, dst_type_max=7.25)
+        k_fp4, k_s = torch_npu.npu_dynamic_mx_quant(
+            k, axis=-1, round_mode="rint", dst_type=torch_npu.float4_e2m1fn_x2,
+            block_size=32, scale_alg=2, dst_type_max=7.25)
+        n_v_blk = (Sk + 255) // 256
+        s2_pad = n_v_blk * 256
+        v_pad = F.pad(v, (0, 0, 0, s2_pad - Sk)) if s2_pad > Sk else v
+        v_blk_t = v_pad.view(B, H, n_v_blk, 256, D).transpose(-1, -2).contiguous()
+        if os.environ.get("H3_M6_V_PERM64", "1") == "1":
+            perm64 = torch.tensor(
+                [q_i * 16 + 2 * b_i + p_i for b_i in range(8) for q_i in range(4) for p_i in range(2)],
+                dtype=torch.long, device=v_blk_t.device)
+            v_blk_t = v_blk_t.view(B, H, n_v_blk, D, 4, 64)[..., perm64].reshape(B, H, n_v_blk, D, 256).contiguous()
+        v_fp4, v_s = torch_npu.npu_dynamic_mx_quant(
+            v_blk_t, axis=-1, round_mode="rint", dst_type=torch_npu.float4_e2m1fn_x2,
+            block_size=32, scale_alg=2, dst_type_max=7.25)
+        pf_s2 = min(512, Sk)
+        q_pref, dq_pref = _quantize_block_8bit(q, 128, 16.0, use_hif8=True)
+        k_pref, dk_pref = _quantize_block_8bit(k[:, :, :pf_s2, :].contiguous(), 256, 16.0, use_hif8=True)
+        v_pref, dv_pref = _quantize_block_8bit(v[:, :, :pf_s2, :].contiguous(), 512, 16.0, use_hif8=True)
+        out = ext.forward(
+            q_fp4.contiguous(), q_s.contiguous(), k_fp4.contiguous(), k_s.contiguous(),
+            v_fp4.contiguous(), v_s.contiguous(), q_pref, k_pref, v_pref,
+            dq_pref, dk_pref, dv_pref, 16.0, attn_scale, cores)
     elif mode == "h3_fp8":
         q_q, dq = _quantize_block_8bit(q, 128, 448.0, use_hif8=False)
         k_q, dk = _quantize_block_8bit(k, 256, 448.0, use_hif8=False)

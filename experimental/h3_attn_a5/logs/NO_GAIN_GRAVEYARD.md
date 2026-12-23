@@ -52,3 +52,26 @@
     - **现象**：编译 0 报错，运行时所有 AIV 报 `errcode:(330) The instruction in VEC VF is abnormal`；用 `llvm-objdump` 反汇编 `device.o` 抓到 `WMOV.b8 W0, W2` 后紧跟非法编码 `02000586 <unknown>`。
     - **解法**：把大 VF 拆为两个精简 `__simd_vf__`（Pass1 Max / Pass2 Exp+Cast+Sum），将罕见尾块掩码移至 `__aicore__` 外层，编译后必须执行 `llvm-objdump -d device.o | grep -c "<unknown>"` 校验为 `0`。
 18. **[运维注记]** 经远程跳板机连续高频短连接执行编译/压测时，容易触发跨境链路大包丢包与 SSH KEX 超时；远程操作应优先合并脚本单次执行、避免高频短连接。
+
+## 6. M5.2 / M5.3 与 M6 Dual-MXFP4 实机踩坑、负优化与 `dav-3510` 硬件铁律（2026-12-23，4-NPU 并行实证）
+19. **[隐蔽核间竞态 Bug] `bmm1ResBuf.SetCrossCore<true>()` 在独立输出缓冲模式下触发多 Q-Tile `NaN` 与 `PadLeak=18.0`**：
+    - **根因**：`regbase_buffer.h:263-267` 中 `BufferType::UB` 的 `SetCrossCore<true>()`（`isReuse=true`）发的是 **`PIPE_MTE3`** 核间信号（仅适用于原地覆写 `bmm1ResBuf` 且在 `DataCopy(L1, bmm1ResBuf)` 之后调用）；当 AIV 写往独立 `m6POutBuf` / `m5POutBuf` 并在 `PIPE_V` 结束后释放 `bmm1ResBuf` 时，若仍调 `SetCrossCore<true>()`，会立刻触发跨核释放，导致 Cube 下一个 Q-tile 的 `BMM1` 提前覆盖正在执行 Softmax 的 `bmm1ResBuf`！
+    - **解法**：独立输出缓冲必须调用默认 **`bmm1ResBuf.SetCrossCore()` (`PIPE_V`)**，既 100% 根除多 tile `NaN/PadLeak`，又能将下一个 `BMM1 Fixpipe` 与当前 `MTE3 UB→L1` 完美重叠。
+20. **[硬件屋顶线铁证] `dav-3510` `BN=512` 稠密 Attention 的物理 Fixpipe 硬下限为 `~5.65–5.80 ms` (`~892–916 TF/s`)**：
+    - 查证 CANN `dav_3510/kernel_operator_fixpipe_impl.h:259`：凡开启 `quantPre != NoQuant`（含 `QF322F16_PRE` / `QF322BF16_PRE`），硬件严格禁止 `dualDstCtl != 0`（对 `NZ` 与 `ROW_MAJOR` 均生效）。因此 `BMM1` FP16 Fixpipe（`10.11G × 2B = 20.22 GB` 单口串行写入 UB）恒占 **`~4.50–4.64 ms`**（与 `BM/BN/BK` 无关），叠加 `BMM2` Fixpipe（`~1.16 ms`）形成 `5.65–5.80 ms` 物理屋顶线。`M6 v9f` 实测 `aic_fix = 5.792 ms (97.4%)` / `dur = 5.945 ms`，已达硅片物理极限。
+21. **[算子架构无收益] `M6 v0`（Per-32-col 在线 UOS `13.82 ms`）与 `M6 v3`（Per-64-col 在线 `11.89 ms`）**：
+    - 尽管 `aic_mac` 已压至 `3.73–3.80 ms`，但 Pass 2 内循环逐块执行 `VCGMAX + 3–5× VSELR + E8M0 + VMUL` 将 `aiv_vec` 推高到 `11.33–13.26 ms`（超 Cube 2×）。改用 **Pass-1 Shift-Fused Zero-Mul (`exp(x - (m + k·ln2))`)** 后单步砍掉 `6.58 ms`（`13.82 → 7.23 ms`）。
+22. **[编译器 Bug 复现] `M6 v2`（Per-256-col Tile Shift）触发 `ccec 9.3` 谓词寄存器溢出生成 `02000586 <unknown>` (`errcode 330`)**：
+    - `ProcessVec1Nz512Pass1Calc256VF` 同时活跃 `>4` 个 `MaskReg` 触发非法 opcode；`v1`/`v7`/`v9f`（Per-512 Shift）精度已过 `T4_DUAL_4B` 且全量 `aic_unknown=0, aiv_unknown=0`，故跳过 `v2`。
+23. **[ISA 实证无收益] `M6 v4/v5`（Schraudolph-BF16 零 `VEXP`）与 `M6 v6`（2× `lo/hi` 交错 ILP）均无提速**：
+    - `v5` 用 `VMADD + VMAX + VCVTFI.f162s16` 直接输出 `bf16` 位图（0 次 `VEXP.f16`、0 次 `f16→bf16`），精度逼近精确 `VEXP`（`25.34 vs 25.36 dB`，仅 `-0.02 dB`！），但实测 `aiv_vec = 6.76 ms` vs `v1` `6.70 ms`（同为 29 ops/chunk）——**实证 `dav-3510` 硬件 `VEXP.f16` (FTZ) 已是 1-cycle 全流水线吞吐**；此外通过 `v4` (33 ops → `7.20 ms`) vs `v5` (29 ops → `6.76 ms`) 精确标定 `dav-3510` 向量每 op 边际代价为 **`0.110 ms/op`**。
+    - `v6` 展开 2× `lo/hi` 交错调度实测 `7.296 vs 7.234 ms`（`+0.06 ms` 无收益，`ccec` 已良好隐藏延迟），仅保留其 `targetMax=6.25` 调优（`+0.05 dB`）。
+24. **[ISA 边界确认] `dav-3510` 上 `VCVTFF2.bf162f4e2m1x2` 与 `VCVTFF.f162hif8` 均不支持 `MODE_MERGING`**：
+    - 查证 `__clang_cce_vector_intrinsics_legacy.h:5761-5778`：`MODE_MERGING` 仅对 `isV920Target()` (A6 `9201/9202`) 开放；`3510` 仅支持 `MODE_ZEROING`，故 3 条 `Or` 指令不可省略，优化重心转向离线置换 `V` 彻底删除 `Gather` (`VSELR.b8`，省 `-0.25 ms` 且 `0.000 dB` 损)。
+25. **[微架构大坑] `PIPE_S` 64 次 UB 标量循环读取暴涨 `+4.0–4.4 ms` (`M5.3b 9.63 ms` / `M6 v8 10.22 ms`)**：
+    - `Speculative Zero-Pass-1` 已将 `aiv_vec` 压至 `4.76–4.79 ms`（低于 `aic_fix = 5.65 ms`），但 `WaitFlag<V_S>` 后在 `PIPE_S` 上循环读 64 个 `__ubuf__ uint16_t` 导致 `aiv_scalar` 暴涨至 `5.66–6.29 ms`。
+    - **解法**：在 VF 内用 1 条 `ReduceDataBlock<MAX>(r_max, sum_h, preg_h64)` 将 64 个 half 归约到 4 个 half（1 个 `uint64_t`），`PIPE_S` 仅做 **1 次 64-bit UB 读取**，`aiv_scalar` 瞬间回落到 `1.51–1.75 ms`，整算子直坠 **`5.945 ms`**（距无同步异步下限 `v10` `5.841 ms` 仅差 `13 µs`！）。
+26. **[分布鲁棒性大坑] `M6 v9` 的下溢阈值 `lo < 1.0` 在真实 `D2` 分布触发 ~50% 回退风暴（`6.03 ms D0 → 9.30 ms D2`）；`M5.3d`/`M6 v10` 禁用回退在 `D1/D2/D3` 溢出**：
+    - `D2` 含局部视频相关峰，非局部块微弱行权重本就可忽略，强加 `lo < 1.0` 会反复与主峰块互相拉扯触发 Pass-1 回退；彻底去掉 `lo` 检查、仅保留溢出保护 `hi >= 0x6C00 (4096.0)`（`M6 v9f`）后，**真实 `D2` `S=38000` 骤降至 `6.187 ms` (`836.5 TF/s`, `95.0%` Fixpipe)** 且全尾块 `D2/D3` 稳过 `T4_DUAL_4B` (`24.62–25.09 dB`)。
+27. **[单变量无收益] `M5.3e`（双缓冲 `m5POutBuf[2]` + 单缓冲 `bmm2Buffers`）相对 `M5.3c` 无提速（`6.664 vs 6.655 ms`）**：
+    - 证明 `M5.3` 卡在 `6.66 ms` 而落后 `M6` (`5.95 ms`) 的根本原因是 HiFP8 `BMM2` 自身载荷重 2×（`BMM2 MAC 3.2 ms`、`V 64 KB`、`P 32 KB`）导致 Cube↔L1/UB 核间气泡，而非 `m5POutBuf` 单缓冲。这也是 **Dual-MXFP4 (`M6`) 相比 `4b×8b` (`M5.3`) 净胜 `11–14%`（热稳态 `1.19–1.36×` vs `M4.2`）的底层物理优势**。

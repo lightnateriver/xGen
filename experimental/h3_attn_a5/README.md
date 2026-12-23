@@ -16,11 +16,18 @@ experimental/h3_attn_a5/
 ├── kernels/
 │   ├── m1_bf16/                    # [DONE/KEEP] 纯 BF16 1:2 MIX Cube->UB (12.46ms / 415 TF/s, 1.015x CANN)
 │   ├── m3_fp8/                     # [DONE/KEEP] 双 8-bit FP8 E4M3 DN (9.21ms / 562 TF/s, 1.374x CANN)
-│   └── m4_fp8_f16sm/               # [M4.1 DONE / M4.2 WIP v4]
-│                                   #   mode=0: HiFP8 + 128w FP16 DN SM (8.75ms / 592 TF/s, 1.445x) [KEEP]
-│                                   #   mode=1: FP8 E4M3 + FP16 Max/ExpSub (8.84ms / 586 TF/s, 1.431x) [KEEP]
-│                                   #   mode=2: M3 FP8 E4M3 FP32 SM 对照基准
-│                                   #   mode=3: HiFP8 + NZ-512 (7.13ms / 722 TF/s, 1.765x) [WIP v4 待编译验收]
+│   ├── m4_fp8_f16sm/               # [DONE/KEEP]
+│   │                               #   mode=0: HiFP8 + 128w FP16 DN SM (8.75ms / 592 TF/s, 1.445x)
+│   │                               #   mode=1: FP8 E4M3 + FP16 Max/ExpSub (8.84ms / 586 TF/s, 1.431x)
+│   │                               #   mode=2: M3 FP8 E4M3 FP32 SM 对照基准
+│   │                               #   mode=3: HiFP8 + NZ-512 v4 (7.05ms / 734 TF/s, 1.793x, 34.62 dB PASS)
+│   ├── m5_mxfp4_qk/                # [DONE/KEEP] M5.3c: MXFP4_E2M1 UOS QK x HiFP8 PV + 1-Blk Prefix-HiFP8
+│   │                               #   默认 H3_M5_MODE=3 (Zero-VSELR + 1-Word Spec 1-Pass):
+│   │                               #   6.66ms D0 / 6.68ms D2 (775-778 TF/s, 1.94-2.05x, 27.18 dB PASS T3)
+│   └── m6_dual_mxfp4/              # [DONE/KEEP] M6: Dual MXFP4_E2M1 + 1-Blk Prefix-HiFP8 (硅片屋顶线冠军!)
+│                                   #   默认 MODE=9 HI=0x6C00 LO=0 (Shift-Fused + Zero-VSELR + 1W Spec 1-Pass):
+│                                   #   5.95ms D0 / 6.19ms D2 (837-874 TF/s, 97.4% Fixpipe, 2.15-2.38x, 24.62 dB PASS T4)
+│                                   #   可选精确双趟 -DH3_M6_QUANT_MODE=7 (6.98ms, 25.41 dB PASS T4)
 └── logs/
     ├── PERF_LEDGER.csv             # 全量实测性能与精度总账
     ├── DEV_LOG.md                  # 逐实验 7 段式工程开发日志
@@ -48,13 +55,18 @@ experimental/h3_attn_a5/
 source /usr/local/Ascend/cann-9.3.0/set_env.sh   # 视机器 CANN 路径调整
 cd experimental/h3_attn_a5
 
-# 1. 编译 M4（同时产出 M4.1 已签收核与 M4.2 v4 待验核）
-(cd kernels/m4_fp8_f16sm && mkdir -p build && cd build && cmake .. -DSOC_VERSION=Ascend950DT_9582 && make -j16)
+# 1. 编译 M4.2 / M5.3 / M6（默认即冠军配置）
+(cd kernels/m4_fp8_f16sm  && mkdir -p build && cd build && cmake .. -DSOC_VERSION=Ascend950DT_9582 && make -j16)
+(cd kernels/m5_mxfp4_qk   && mkdir -p build && cd build && cmake .. -DSOC_VERSION=Ascend950DT_9582 && make -j16)
+(cd kernels/m6_dual_mxfp4 && mkdir -p build && cd build && cmake .. -DSOC_VERSION=Ascend950DT_9582 && make -j16)
 
-# 2. 必须检查 ccec 9.3 非法指令（应输出 0）
-llvm-objdump -d kernels/m4_fp8_f16sm/build/kernels_aiv_device_dir/device.o | grep -c "<unknown>"
+# 2. 必须检查 ccec 9.3 非法指令（AIC & AIV 均应输出 0）
+for k in m4_fp8_f16sm m5_mxfp4_qk m6_dual_mxfp4; do
+  echo "[$k]" $(llvm-objdump -d kernels/$k/build/kernels_aiv_device_dir/device.o | grep -c "<unknown>")
+done
 
-# 3. 跑全量 D0-D3_rect 精度验收与热均衡交替测速
-ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m4_fp8_f16sm/test_m4.py --acc --modes 0,1,3 --acc-S 8192
-ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m4_fp8_f16sm/test_m4.py --bench
+# 3. 跑 M5.3 / M6 全量精度验收与单卡热均衡交替测速（D0 & 真实 D2）
+ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m5_mxfp4_qk/test_m5.py --acc-prefix --acc-S 8192
+ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m6_dual_mxfp4/test_m6.py --acc --acc-S 8192
+ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m6_dual_mxfp4/test_m6.py --bench --dist D2
 ```

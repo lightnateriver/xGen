@@ -136,4 +136,61 @@
 - **精度与尾块修复进展（代码已写完，待跳板机恢复后单次编译验收）**：
   1. 定位并修复原 CANN `IterateBmm2Nz` `MatmulBase` (`L1Boffset`/`srcStride` 错位 + 缺 `MTE1_M`) 导致的 `-1.37 dB` 精度 bug → 改为双块 `MatmulFull` L0C 累加 + `mSize=s1A32` 对齐 `V0/V1` 切分；
   2. 修复 `IterateBmm1Nz` 非 16 对齐尾块 (`D3` `S=8155`) 的 `errcode 169`；
-  3. 用 `llvm-objdump` 抓到 `ccec 9.3` 在单个大 VF 内生成非法指令 `02000586 <unknown>` (`errcode 330`) 的编译器 bug，已把 [vf_softmax_nz512_f16.h](../kernels/m4_fp8_f16sm/third_party_fa/wholeport/vf/vf_softmax_nz512_f16.h) 拆为精简 Pass1/Pass2 双 VF 并将尾块掩码移至 VF 外（`v4` 代码已就绪，预期 `aiv_vec` 进一步降至 `~4.2 ms`，整算子冲向 `~6.6–6.8 ms` 且全量通过 `D0–D3_rect` 精度门禁）。
+  3. 用 `llvm-objdump` 抓到 `ccec 9.3` 在单个大 VF 内生成非法指令 `02000586 <unknown>` (`errcode 330`) 的编译器 bug，已把 [vf_softmax_nz512_f16.h](../kernels/m4_fp8_f16sm/third_party_fa/wholeport/vf/vf_softmax_nz512_f16.h) 拆为精简 Pass1/Pass2 双 VF 并将尾块掩码移至 VF 外。
+- **M4.2 v4 全量签收（21 号机卡 0，CANN 9.3.0.P253）**：
+  - **指令审计**：AIC / AIV `device.o` 均 **`unknown=0`**，无非法 opcode。
+  - **全尾块精度签收（`D2/D3/D3_rect` 全 PASS）**：
+    - `S=8192`（`%512=0`）：`D2 = 34.62 dB (minH 33.47, PSNR 58.57 dB, Cos 0.999828, PadLeak=0.0)`，`D3 = 35.01 dB`，`D3_rect = 34.65 dB`（与 M4.1 完全一致）。
+    - `S=7800`（`%512=120 <= 256`）：`D2 = 34.51 dB`，`D3 = 34.45 dB`，`D3_rect = 34.70 dB`，`PadLeak = 0.0`。
+    - `S=8000`（`%512=320 > 256`）：`D2 = 35.04 dB`，`D3 = 34.51 dB`，`D3_rect = 34.55 dB`，`PadLeak = 0.0`。
+    - `S=38000`（`%512=112`，H3 真实长度）：`M4.2 vs M4.1 = 58.14 dB SQNR / Cos 0.999999`（与 M4.1 数值等价）。
+  - **性能与 `msprof` 实测（正式突破 730 TF/s 并进入 8-bit AIC MAC 算力瓶颈！）**：
+    - **Burst (`msprof`, `S=38000`)**：**`7.052 ms`**（**`733.9 TF/s`**，相对 CANN BF16 `12.647 ms` 加速 **`1.793×`**）；流水占比 **`aic_mac=89.3% (6.30 ms)`**、`aic_fixpipe=83.3% (5.87 ms)`、`aiv_vec=81.5% (5.75 ms)`、`aic_mte2=72.0%` —— 8-bit AIC MAC 已正式成为第一瓶颈！
+    - **热平衡交替对比（15 iter）**：`S=16384` `1.354 ms` (`1.813×`, `710.7 TF/s`)；`S=38000` **`8.364 ms`** (`1.748×`, `618.7 TF/s`)；`S=49152` `14.137 ms` (`1.744×`)；`S=76000` `33.586 ms` (`1.775×`)。
+  - **瓶颈判定与下一步（M5 / M6）**：8-bit 算力天花板已打满（`aic_mac=89.3%`），下一步唯一能继续把 `7.05 ms` 往下压的路径是 **M5 (`MXFP4_E2M1 UOS QK × HiFP8 PV`)** → **M6 (`Dual MXFP4_E2M1 + 1-Block Prefix-FP8`)**，把 Cube MAC 周期砍半，同时关注 Fixpipe（`5.87 ms`）与 AIV（`5.75 ms`）是否成为次级墙。
+
+---
+
+## 2026-12-23 | M5.2 / M5.3 与 M6 Dual-MXFP4 突破硅片 Fixpipe 屋顶线（4-NPU 并行实证，`Ascend950DT_9582`）
+
+在 4 卡隔离容器（`/dev/davinci0..3`，其余 4 卡 0 占用，CANN `9.3.0.P253`）上开展 4-NPU 并行消融，历时 7 轮将单算子 H3 Attention 推至 **`5.945 ms` (`870.6 TF/s`, `97.4%` Cube Fixpipe 屋顶线，热稳态 `S=76000` 达 `874.0 TF/s` / `2.38×` CANN BF16)**。
+
+### EXP-M5-02 & EXP-M5-03c：`M5.3c`（`MXFP4_E2M1 UOS QK × HiFP8 PV + 1-Block Prefix-HiFP8 + Zero-VSELR + 1-Word Speculative 1-Pass`）（`KEEP` — 高精度 4b×8b 冠军）
+1. **核心改动（`kernels/m5_mxfp4_qk/`，默认 `H3_M5_MODE=3`）**：
+   - **1-Block Prefix-HiFP8 (`blk_idx == 0`)**：仅前 512 列（`<1.4%` 算力）走 HiFP8 保护多模态 Attention Sink，`D2` SQNR 由 `23.20 dB` 暴涨 **`+3.98 dB` → `27.18 dB` / `PSNR 51.13 dB`**，正式一举通过 `T3_4B_8B (≥ 26 dB)` 门禁！
+   - **BMM2 `QF322BF16_PRE` + 独立 `32 KB` `m5POutBuf`**：将 `bmm2Buffers` 减半至 `32 KB`，腾出 UB 给 `m5POutBuf`，在 `PIPE_V` 结束后立刻调 `bmm1ResBuf.SetCrossCore()`（早于 `1.59 ms` MTE3 UB→L1）。
+   - **离线 32 列 `V` 置换删 `VSELR.b8`**：对全部完整 32 行块按 `[0,16, 1,17, ..., 15,31]` 离线置换 `V`，匹配 `Cast<hif8, half, ZERO|ONE>` 原始位序，完整条带零 `Gather`（非 32 对齐尾条带保留 `Gather`），**精度 `0.000 dB` 无损**。
+   - **1-Word `uint64_t` Speculative Zero-Pass-1 Softmax**：`blk >= 1` 跳过 Pass-1 Max 直接以 `m_old` 单趟算 `exp(x - m_old)`，VF 内 `ReduceDataBlock<MAX>` 将 64 行 `sum_h` 压缩为 1 个 `uint64_t`（4 half）供 `PIPE_S` 单次读取检查 `>= 0x6C00 (4096.0)`；极少数溢出块直接从完好 `srcUb` 触发精确 Pass-1+2 回退。
+2. **全尾块精度签收（`T3_4B_8B` 全 PASS，`PadLeak = 0.0`）**：
+   - `S=8192`: `D2 = 27.18 dB (minH 25.97, PSNR 51.13 dB, Cos 0.999192, Bias 4.75e-4)`，`D3 = 27.16 dB`，`D3_rect = 27.07 dB`（相对精确 Pass-1+2 `M5.2` 仅 `0.00 dB` 差异！）。
+   - `S=7800` (`%512=120`): `D2 = 27.30 dB`，`D3 = 26.89 dB`，`D3_rect = 27.07 dB`，`PadLeak = 0.0`。
+   - `S=8000` (`%512=320`): `D2 = 27.29 dB`，`D3 = 26.80 dB`，`D3_rect = 27.67 dB`，`PadLeak = 0.0`。
+3. **单卡冷突发 `msprof` 与热均衡交替性能**：
+   - **`S=38000` (`D0` / 真实 `D2`)**：**`6.655 ms (777.6 TF/s)` / `6.679 ms (774.8 TF/s)`**（`D2` 仅 `+0.024 ms`，回退率 `<1%`！`aic_mac=5.05 ms`, `aic_fix=5.65 ms (84.9%)`, `aiv_vec=4.80–4.86 ms`）。
+   - **热均衡交替 (`D0` / `D2`)**：`S=16384` `1.256 / 1.263 ms` (`1.90×`)；`S=38000` `7.166 / 6.780 ms` (**`1.94–1.96×`** vs BF16, **`+9.4–12.0%`** vs M4.2)；`S=49152` `11.689 / 11.339 ms` (**`2.00–2.01×`**)；`S=76000` `27.885 / 26.722 ms` (**`2.02–2.05×`**)。
+
+---
+
+### EXP-M6-00 → EXP-M6-09f：`M6` Dual `MXFP4_E2M1` + 1-Block Prefix-HiFP8 演进与硅片屋顶线突破（`KEEP` — 极致速度冠军）
+1. **关键 Bug 修复与 4-NPU 迭代路径（`kernels/m6_dual_mxfp4/`）**：
+   - **修 3 个致命 Bug**：`UpdateMask` 独立长度变量、`Gather` 替代 64× `LocalMemBar`（`19.82 → 13.82 ms`）、`bmm1ResBuf.SetCrossCore()` (`PIPE_V`) 修复 `SetCrossCore<true>()` (`PIPE_MTE3`) 引发的多 Q-tile `NaN / PadLeak` 竞态（`D2` 一举跳到 `26.56 dB / PadLeak=0.0`）。
+   - **`v0 (13.82 ms, 26.56 dB)` → `v3 (11.89 ms, 26.06 dB)` → `v1 (7.234 ms, 25.36 dB)`**：用 **Pass-1 Shift-Fused Zero-Mul**（`shift = m_new + k·ln2`，Pass-2 直接算 `exp(x - shift)` 等价除以 `2^k`）把内循环压至 29 ops/chunk（0 `VMUL`、0 `VCGMAX`），单步暴降 **`-6.58 ms`**！
+   - **`v4/v5`（Schraudolph-BF16 `7.287 ms`, `25.34 dB`）与 `v6`（2× ILP `7.296 ms`, `25.41 dB`）**：实证 `dav-3510` `VEXP.f16` 为 1-cycle 吞吐，并标定 `0.110 ms/op` 成本律；吸收 `targetMax=6.25` (`+0.05 dB`)。
+   - **`v7`（精确双趟冠军 `H3_M6_QUANT_MODE=7`, `6.984 ms D0 / 7.026 ms D2`, `25.41 dB / 49.36 dB PSNR`）**：离线 64 列 `V` 置换（匹配 `p0|p1|p2|p3` 原始 nibble 位序）彻底删除 Pass-2 `Gather(VSELR.b8)`（28 ops/chunk，`-0.25 ms`，`0.00 dB` 损），无任何推测近似。
+   - **`v8 (10.22 ms)` → `v9 (6.031 ms D0 / 9.301 ms D2)` → `v9f`（最终默认冠军 `MODE=9, HI=0x6C00, LO=0`）**：
+     - 去掉 64 次 `PIPE_S` UB 读改为 `ReduceDataBlock<MAX>` 单字 `uint64_t` 读取（`-4.2 ms`）；
+     - 去掉在 `D2` 引发回退风暴的 `lo` 下溢阈值，仅保留 `hi >= 0x6C00 (4096.0)` 溢出保护（精确回退 Pass-1+2），将 `aiv_vec` 压至 `4.815 ms (D0) / 4.951 ms (D2)`，彻底藏进 `aic_fix` (`5.792–5.878 ms`) 之后！
+2. **全尾块精度签收（`T4_DUAL_4B >= 22 dB` 全 PASS，`PadLeak = 0.0`）**：
+   - `S=8192`: `D2 = 24.62 dB (minH 23.19, PSNR 48.57 dB, Cos 0.998370, Bias 6.36e-4)`，`D3 = 24.65 dB`，`D3_rect = 24.92 dB`。
+   - `S=7800` (`%512=120`): `D2 = 24.75 dB (PSNR 48.10 dB)`，`D3 = 24.32 dB`，`D3_rect = 24.63 dB`，`PadLeak = 0.0`。
+   - `S=8000` (`%512=320`): `D2 = 24.89 dB (PSNR 48.80 dB)`，`D3 = 24.61 dB`，`D3_rect = 25.09 dB`，`PadLeak = 0.0`。
+3. **最终单卡冷突发 `msprof` 与热均衡交替性能（`S=16384 / 38000 / 49152 / 76000`）**：
+   - **`S=38000` 单卡冷突发 (`msprof`)**：
+     - **`D0`**: **`5.945 ms` (`870.6 TF/s`, `2.127×` vs CANN `12.647 ms`)** — **`aic_fix = 5.792 ms (97.4% 屋顶线!)`**, `aic_mac = 3.829 ms (64.4%)`, `aiv_vec = 4.815 ms (81.4%)`, `aiv_mte3 = 0.574 ms`!
+     - **真实 `D2`**: **`6.187 ms` (`836.5 TF/s`, `2.044×` vs CANN `12.647 ms`)** — **`aic_fix = 5.878 ms (95.0% 屋顶线!)`**, `aic_mac = 3.911 ms`, `aiv_vec = 4.951 ms`, `aiv_mte3 = 0.780 ms`!
+   - **同温热均衡交替实测（零热降频红利：`M6` 4-bit 低功耗全程维持 850–874 TF/s 满频！）**：
+     - `S=16384`: **`1.130 ms` (`851.1 TF/s`, `2.116×` BF16 / `1.174×` M4.2)** (`D2`: `1.160 ms`, `2.064×`)
+     - `S=38000`: **`6.037 ms` (`857.3 TF/s`, `2.304×` BF16 / `1.329×` M4.2)** (`D2`: **`6.199 ms`**, `834.8 TF/s`, **`2.145×` BF16 / `1.196×` M4.2**)
+     - `S=49152`: **`9.982 ms` (`867.5 TF/s`, `2.356×` BF16 / `1.341×` M4.2)** (`D2`: `10.103 ms`, `857.0 TF/s`, `2.247×`)
+     - `S=76000`: **`23.685 ms` (`874.0 TF/s`, `2.377×` BF16 / `1.359×` M4.2)** (`D2`: **`23.809 ms`**, **`869.5 TF/s`**, **`2.303×` BF16 / `1.267×` M4.2**)
+4. **裁决**：**ALL STAGES M0–M6 COMPLETE & SILICON-VERIFIED (KEEP)**。`M4.2` (`34.62 dB`, `7.05 ms`)、`M5.3c` (`27.18 dB`, `6.66 ms`)、`M6 v9f` (`24.62 dB`, `5.95–6.19 ms`) 与 `M6 v7`（精确双趟 `25.41 dB`, `6.98 ms`）构成完整高精度→极限速度 Pareto 谱系，并已全部零侵入桥接至 `h3_ascendc_attention_950.py`。

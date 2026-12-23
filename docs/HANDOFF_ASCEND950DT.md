@@ -1,6 +1,6 @@
 # Ascend 950 DT（Atlas A5 / `dav-3510`）MiniMax-H3 优化与自研 Attention 交接文档
 
-> **分支名**：`exp/ascend950dt-h3-handoff`（基于 `V0.7.3` @ `f5ace1c`，完整包含 `feat/ascend950dt-v073` 的 4 个整网提交 + 单算子 Ascend C Attention M0–M4.2 探索 + 最小侵入式调度桥接）  
+> **分支名**：`exp/ascend950dt-h3-handoff`（基于 `V0.7.3` @ `f5ace1c`，完整包含 `feat/ascend950dt-v073` 的 4 个整网提交 + 单算子 Ascend C Attention **M0–M6 全系实机突破（5.95 ms / 874 TF/s / 97.4% Fixpipe 屋顶线）** + 最小侵入式调度桥接）  
 > **目标硬件**：`Ascend950DT_9582`（32 AIC / 64 AIV，`1:2` 核配比，96 GiB HBM，硬件强制原生 ND 格式）  
 > **已验证软件栈**：CANN `9.3.0` / `9.3.0.P253`（`bisheng` / `ccec` / `msprof`），PyTorch `2.13.0`，`torch_npu 2.13.0.post1`，`triton-ascend 3.6.0`  
 > **配套可视化原理报告**：[`docs/ascend950dt_xgen_opt_report.html`](ascend950dt_xgen_opt_report.html)（含交互式 SVG 架构图与 18 组整网瀑布对比，直接浏览器打开）
@@ -68,7 +68,7 @@
 | `--atten` | `none` | `none` (原生 BF16 SDPA，**稠密 BF16 最优**) / `npu_fa` / `npu_bsa` / `npu_quant_fa` | Attention 后端选择 |
 | `XGEN_950_BSA_SPARSITY` / `LOCAL_RADIUS` / `PREFIX_EXTRA` / `SKIP_STEPS` / `MIN_SEQLEN` | `0.50` / `1` / `1024` / `0` / `2048` | 仅 `--atten npu_bsa` 生效 | 128×128 块稀疏参数（保护前缀全稠密 + 局部对角带 + Top-K） |
 | `XGEN_950_QUANT_ATTN_MODE` / `KV_SMOOTH` | `mxfp8` / `1` | `mxfp8` / `fp8` / `vc_int8pv7` | 仅 `--atten npu_quant_fa`（Triton Laser-VC-v6 原型）生效 |
-| `XGEN_950_FA_MODE` | `fa` | `fa` / `fa_v3` / `fia` / **`h3_bf16` / `h3_bf16_pf` / `h3_fp8` / `h3_fp8_f16sm` / `h3_hif8_f16sm` / `h3_hif8_nz512`** | 仅 `--atten npu_fa` 生效；`h3_*` 路由至 `experimental/h3_attn_a5/` 自研 Ascend C 算子 |
+| `XGEN_950_FA_MODE` | `fa` | `fa` / `fa_v3` / `fia` / **`h3_bf16` / `h3_bf16_pf` / `h3_fp8` / `h3_fp8_f16sm` / `h3_hif8_f16sm` / `h3_hif8_nz512` / `h3_m5_mxfp4_qk` / `h3_m6_dual_mxfp4`** | 仅 `--atten npu_fa` 生效；`h3_*` 路由至 `experimental/h3_attn_a5/` 自研 Ascend C 算子 |
 | `XGEN_950_H3_ATTN_SO_DIR` / `CALIB` / `CORES` / `MIN_SEQLEN` | 自动发现 / `1` / `32` / `512` | 仅 `XGEN_950_FA_MODE=h3_*` 生效 | 指定 `.so` 目录、是否启用 `K/V-Smooth + H_128` 校准、AIC 核数与最小序列长 |
 
 ---
@@ -316,9 +316,10 @@ ASCEND_RT_VISIBLE_DEVICES=0 bash bench/run_msprof.sh EXP-M4-03 /tmp/msprof_m4_m3
 | **M3** | `fp8_dn_fixdeq` / `hif8_q32768` | `2×subBlock QF322F32` / `q=32768` | `12.133 ms` / `12.408 ms` | — | Fixpipe 串行爆至 `11.33 ms` | `34.83 dB` / `22.77 dB (KILL)` | **REVERTED** |
 | **M4.1** | `h3_fa_hif8_dn_f16sm` (`mode=0`) | `HiFP8(q16) / 128w FP16 / HiFP8` | **`8.750 ms`** / **`591.5 TF/s`** (**`1.445×`**) | `9.949 ms` (`1.469×`) | `74.6% / 85.0% / 73.2%` (**Vec<MAC**) | **`34.62 dB / 58.57 dB / 1.3e-4`** (`D1=31.45`) | **DONE / KEEP** |
 | **M4.1** | `h3_fa_fp8_dn_f16sm` (`mode=1`) | `FP8 E4M3 / FP16-Max+F32Exp / FP8` | **`8.836 ms`** / `585.7 TF/s` (**`1.431×`**) | `10.035 ms` (`1.457×`) | `73.8% / 84.9% / 83.3%` | **`34.81 dB / 58.76 dB / 7.4e-6`** (`-0.04 dB`) | **DONE / KEEP** |
-| **M4.2** | `h3_fa_hif8_nz512` (`mode=3`) | `HiFP8(q16) / 128w FP16 NZ-512` | **`7.125 ms`** / **`722.1 TF/s`** (**`1.765×`**, `S=37888`) | `8.788 ms` (`1.670×`) | **`89.7% / 81.9% (5.84 ms) / 89.3%`** | **WIP (`v4` 已修精度&编译器 bug，待单次编译验)** | **WIP（最高优先级）** |
-| **M5** | `h3_fa_mxfp4_qk_hif8_pv` | `MXFP4_E2M1 UOS / FP16 NZ / HiFP8` | 目标 `~5.2–5.8 ms` (`~2.2–2.4×`) | — | 预计再削 BMM1 MAC 50% | M0 预扫锚点：`D2 = 22.99 dB / PSNR 45.57 dB` | **PLANNED（蓝图就绪）** |
-| **M6** | `h3_fa_dual_mxfp4_pref1` | `MXFP4_E2M1 / FP16 NZ / MXFP4_E2M1 + 1-blk FP8` | 目标 `~3.8–4.5 ms` (`~2.8–3.3×`) | — | 释放 4-bit 双 GEMM 算力 | M0 预扫锚点：**`D2 = 25.65 dB / PSNR 48.23 dB`** (`T4 PASS`) | **PLANNED（蓝图就绪）** |
+| **M4.2** | `h3_fa_hif8_nz512 v4` (`mode=3`) | `HiFP8(q16) / 128w FP16 NZ-512` | **`7.052 ms`** / **`733.9 TF/s`** (**`1.793×`**) | `7.42–8.02 ms` (`1.73–1.79×`) | **`89.3% / 83.3% (5.87 ms) / 81.5%`** | **`34.62 dB / 58.57 dB / 1.4e-4`** (`S=7800/8000/8192` 全 PASS) | **DONE / KEEP (8b 冠军)** |
+| **M5.3c** | `h3_fa_m5` (`MODE=3`, 默认) | `MXFP4_E2M1 UOS+Pref1 / Spec1W-NZ512 / HiFP8` | **`6.655 ms` D0 / `6.679 ms` D2** (`775–778 TF/s`, **`1.90×`**) | `6.78–7.17 ms` (`1.94–1.96×`, `S=76K 2.05×`) | `75.9% / 84.9% (5.65 ms) / 72.3%` | **`27.18 dB / 51.13 dB / 4.8e-4`** (`S=7800/8000/8192` 全 PASS `T3`) | **DONE / KEEP (4b×8b 冠军)** |
+| **M6 v7** | `h3_fa_m6` (`MODE=7`, 精确双趟) | `Dual MXFP4_E2M1+Pref1 / Exact-NoVselr` | **`6.984 ms` D0 / `7.026 ms` D2** (`737–741 TF/s`, **`1.81×`**) | — | `54.6% / 82.0% (5.72 ms) / 92.6%` | **`25.41 dB / 49.36 dB / 5.5e-4`** (`S=7800/8000/8192` 全 PASS `T4`) | **DONE / KEEP (精确备选)** |
+| **M6 v9f** | `h3_fa_m6` (`MODE=9 HI=0x6C00 LO=0`, 默认) | `Dual MXFP4_E2M1+Pref1 / Spec1W-NoVselr` | **`5.945 ms` D0 / `6.187 ms` D2** (**`837–871 TF/s`**, **`2.04–2.13×`**) | **`6.04–6.20 ms`** (**`2.15–2.30×`**, `S=76K` **`874 TF/s / 2.38×`**) | `64.4%` / **`97.4% (5.79 ms 屋顶线!)`** / `81.4%` | **`24.62 dB / 48.57 dB / 6.4e-4`** (`S=7800/8000/8192` 全 PASS `T4`) | **DONE / 极致速度冠军** |
 
 ---
 
@@ -431,20 +432,18 @@ ASCEND_RT_VISIBLE_DEVICES=0 bash bench/run_msprof.sh EXP-M4-03 /tmp/msprof_m4_m3
 
 ## 6. 接手人立即执行清单（Next Steps）
 
-1. **【Day 1 · 10 分钟】验证已写完的 `M4.2 v4`（`hif8_nz512`）**：
-   ```bash
-   cd experimental/h3_attn_a5
-   (cd kernels/m4_fp8_f16sm && mkdir -p build && cd build && cmake .. -DSOC_VERSION=Ascend950DT_9582 && make -j16)
-   llvm-objdump -d kernels/m4_fp8_f16sm/build/kernels_aiv_device_dir/device.o | grep -c "<unknown>"  # 必须为 0
-   ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m4_fp8_f16sm/test_m4.py --acc --modes 3 --acc-S 8192
-   ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m4_fp8_f16sm/test_m4.py --bench
-   ASCEND_RT_VISIBLE_DEVICES=0 bash bench/run_msprof.sh EXP-M4-03 /tmp/msprof_m4_v4 \
-     python3 kernels/m4_fp8_f16sm/test_m4.py --profile-mode 3 --S 38000
-   ```
-   验收标准：`D0–D3_rect` 全过 `T2_DUAL_8B`（`D2 ≥ 34 dB`，`PadLeak == 0.0`），冷突发 `S=38000` 压进 `~6.6–7.0 ms`（`> 730 TF/s`）。结果记入 `logs/PERF_LEDGER.csv` 与 `logs/DEV_LOG.md`。
-2. **【Day 1–2】将验证通过的 `M4.1` / `M4.2` 接入 `xGen` 整网验证**：
-   - 使用 §2.2 中的 `S3_5_ascendc_h3_*` 命令（`--atten npu_fa` + `XGEN_950_FA_MODE=h3_hif8_nz512`）实测端到端延迟与 Latent PSNR；
-   - 当前 Python 侧 `K/V-Smooth + H_128 + Block Quant` 预处理可作为后续融合优化项（合入 64-AIV Triton 或 Ascend C 预处理核，减少 `O(S·D)` Python 侧开销）。
-3. **【Week 1】按 §4.3 蓝图攻克 `M5`（`MXFP4_E2M1 QK × HiFP8 PV`）与 `M6`（`Dual MXFP4_E2M1 + 1-Block Prefix-FP8`）**，冲击单算子 `~4–5 ms`（`2.5–3.2×` 稠密 BF16）。
-4. **【真实权重到位后】实权画质与精度签核**：
-   - 去掉 `XGEN_H3_RANDOM_WEIGHTS_SEED`，用真实 MiniMax-H3 checkpoint 复核 `S2_3_mxfp4_uos`、`S3_2_bsa_sp50/70` 与 `M4.2/M5/M6` 的真实视频/音频主客观质量。
+1. **【单算子全系已收官 · 1 分钟复现验证】**：
+   - `M4.2` (`34.62 dB, 7.05 ms`)、`M5.3c` (`27.18 dB, 6.66 ms`)、`M6 v9f` (`24.62 dB, 5.95–6.19 ms, 874 TF/s @ 76K`) 与 `M6 v7` (`25.41 dB, 6.98 ms`) 全部在 `Ascend950DT_9582` 实机通过 `S=8192/7800/8000` 全尾块签收（`PadLeak=0.0, unknown=0`）。
+   - 复现命令：
+     ```bash
+     cd experimental/h3_attn_a5
+     (cd kernels/m5_mxfp4_qk   && mkdir -p build && cd build && cmake .. -DSOC_VERSION=Ascend950DT_9582 && make -j16)
+     (cd kernels/m6_dual_mxfp4 && mkdir -p build && cd build && cmake .. -DSOC_VERSION=Ascend950DT_9582 && make -j16)
+     ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m6_dual_mxfp4/test_m6.py --acc --acc-S 8192
+     ASCEND_RT_VISIBLE_DEVICES=0 python3 kernels/m6_dual_mxfp4/test_m6.py --bench --dist D2
+     ```
+2. **【Day 1–2】将 `M4.2` / `M5.3c` / `M6 v9f` 接入 `xGen` / `vLLM-Omni` 整网端到端验证**：
+   - 通过 `--atten npu_fa` + `XGEN_950_FA_MODE=h3_hif8_nz512 | h3_m5_mxfp4_qk | h3_m6_dual_mxfp4` 实测 8 卡 SP=8 端到端延迟与 Latent PSNR；
+   - 将当前 Python 侧 `O(S·D)` 的 `K/V-Smooth + H_128 + perm32/64 + Quant` 融合为单个 64-AIV Triton/Ascend C 预处理核，消除主干调度开销。
+3. **【真实权重到位后】实权画质与精度签核**：
+   - 去掉 `XGEN_H3_RANDOM_WEIGHTS_SEED`，用真实 MiniMax-H3 checkpoint 复核 `S2_3_mxfp4_uos`、`S3_2_bsa_sp50/70` 与 `M4.2 / M5.3c / M6 v9f` 的真实视频/音频主客观画质。

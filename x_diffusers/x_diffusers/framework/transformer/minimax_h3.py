@@ -3241,6 +3241,37 @@ def _run_transformer_blocks(
         self._h3_fusion_diagnostics.hit("gate_residual", f"fused_chain={n_blocks}")
         return hidden_states
 
+    if (os.environ.get("XGEN_950_CROSSBLK_MOD", "0") == "1"
+            and not torch.is_grad_enabled()
+            and getattr(self, "_h3_npu950_modulation", False)
+            and len(self.transformer_blocks) > 0):
+        from x_base.operator.npu_950.indexed_modulation_950 import (
+            indexed_gate_950,
+            indexed_gate_rms_norm_scale_shift_950,
+            rms_norm_indexed_scale_shift_950,
+        )
+        blocks = self.transformer_blocks
+        n_blocks = len(blocks)
+        shift, scale, gate, shiftf, scalef, gatef = blocks[0].adaln_proj(temb)
+        n_in = rms_norm_indexed_scale_shift_950(hidden_states, blocks[0].norm1, shift, scale, adaln_indices)
+        for i in range(n_blocks):
+            block = blocks[i]
+            branch_attn = block.attn(n_in, rotary_emb, attention_mask)
+            residual, n_ff = indexed_gate_rms_norm_scale_shift_950(
+                hidden_states, gate, branch_attn, block.norm2, shiftf, scalef, adaln_indices
+            )
+            branch_ffn = block.ff(n_ff)
+            if i + 1 < n_blocks:
+                nxt = blocks[i + 1]
+                n_shift, n_scale, n_gate, n_shiftf, n_scalef, n_gatef = nxt.adaln_proj(temb)
+                hidden_states, n_in = indexed_gate_rms_norm_scale_shift_950(
+                    residual, gatef, branch_ffn, nxt.norm1, n_shift, n_scale, adaln_indices
+                )
+                shift, scale, gate, shiftf, scalef, gatef = n_shift, n_scale, n_gate, n_shiftf, n_scalef, n_gatef
+            else:
+                hidden_states = indexed_gate_950(residual, gatef, branch_ffn, adaln_indices)
+        return hidden_states
+
     for block in self.transformer_blocks:
         if torch.is_grad_enabled() and self.gradient_checkpointing:
             hidden_states = self._gradient_checkpointing_func(

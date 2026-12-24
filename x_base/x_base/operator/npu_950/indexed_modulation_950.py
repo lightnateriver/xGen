@@ -7,6 +7,7 @@ Uses 64-program persistent loops (matching 950 DT's 64 AIVs) with power-of-2 col
 
 from __future__ import annotations
 
+import os
 import torch
 
 _NPU950_AIV_CORES = 64
@@ -185,6 +186,14 @@ def rms_norm_indexed_scale_shift_950(
         x2d = x.view(rows, hidden)
         out = torch.empty_like(x2d)
         nprogs = min(_NPU950_AIV_CORES, rows)
+        if hidden == 5376 and os.environ.get("XGEN_950_MOD_V2", "0") == "1":
+            from .indexed_modulation_950_v2 import _pers_rms_norm_indexed_5376_v2
+            _pers_rms_norm_indexed_5376_v2[(nprogs,)](
+                out, x2d, norm.weight.contiguous(), shift, scale, indices,
+                rows, float(norm.eps), x2d.stride(0), shift.stride(0), scale.stride(0),
+                NPROGS=nprogs,
+            )
+            return out.view_as(x)
         _pers_rms_norm_indexed_scale_shift_kernel[(nprogs,)](
             out,
             x2d,
@@ -228,6 +237,14 @@ def indexed_gate_rms_norm_scale_shift_950(
         res_out = torch.empty_like(r2d)
         mod_out = torch.empty_like(r2d)
         nprogs = min(_NPU950_AIV_CORES, rows)
+        if hidden == 5376 and os.environ.get("XGEN_950_MOD_V2", "0") == "1":
+            from .indexed_modulation_950_v2 import _pers_gate_rms_norm_indexed_5376_v2
+            _pers_gate_rms_norm_indexed_5376_v2[(nprogs,)](
+                res_out, mod_out, r2d, gate, b2d, norm.weight.contiguous(), shift, scale, indices,
+                rows, float(norm.eps), r2d.stride(0), gate.stride(0), b2d.stride(0), shift.stride(0), scale.stride(0),
+                NPROGS=nprogs,
+            )
+            return res_out.view_as(residual), mod_out.view_as(residual)
         _pers_indexed_gate_rms_norm_scale_shift_kernel[(nprogs,)](
             res_out,
             mod_out,

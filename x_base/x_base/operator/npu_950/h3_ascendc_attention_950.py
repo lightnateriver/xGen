@@ -109,6 +109,9 @@ def _quantize_block_8bit(
     *,
     use_hif8: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    if use_hif8 and os.environ.get("XGEN_950_M42_FAST_QUANT", "0") == "1" and x.shape[-1] == 128 and block_size in (128, 256, 512):
+        from .h3_m42_fast_quant_950 import quantize_block_hif8_fast_950
+        return quantize_block_hif8_fast_950(x, block_size, qmax)
     import torch_npu
 
     B, H, S, D = x.shape

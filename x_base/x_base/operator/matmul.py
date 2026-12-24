@@ -228,6 +228,8 @@ def enable_weight_quant_linear(
             is_qkvo = any(k in name for k in (".to_q", ".to_k", ".to_v", ".to_out"))
             if mxfp4_scope == "qkvo_mxfp8_ffn" and not is_qkvo:
                 quant_module = Mxfp8LinearModule950(w_src, b_src, name)
+            elif mxfp4_scope == "ffn_mxfp4_qkvo_mxfp8" and is_qkvo:
+                quant_module = Mxfp8LinearModule950(w_src, b_src, name)
             elif mxfp4_scope == "qkvo" and not is_qkvo:
                 # Keep non-QKVO in BF16; restore deleted weight/bias and skip
                 layer.weight = torch.nn.Parameter(w_src, requires_grad=False)

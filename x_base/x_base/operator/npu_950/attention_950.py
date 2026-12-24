@@ -121,6 +121,8 @@ def _get_diag_mask(nb: int, radius: int, device: torch.device) -> torch.Tensor:
     return mask
 
 
+_BSA_STEP_COUNTER = [-999, 0]
+
 def npu950_block_sparse_attention(
     query: torch.Tensor,
     key: torch.Tensor,
@@ -139,6 +141,18 @@ def npu950_block_sparse_attention(
     representatives while keeping the multimodal prefix ([text | ref | audio])
     and local diagonal neighborhood 100% dense.
     """
+    if os.environ.get("XGEN_950_BSA_FAST", "0") == "1":
+        from .bsa_fast_950 import npu950_block_sparse_attention_fast
+        if t_idx != _BSA_STEP_COUNTER[0]:
+            _BSA_STEP_COUNTER[0] = t_idx
+            _BSA_STEP_COUNTER[1] = 0
+        cid = _BSA_STEP_COUNTER[1]
+        _BSA_STEP_COUNTER[1] += 1
+        return npu950_block_sparse_attention_fast(
+            query, key, value, attn_mask=attn_mask, dropout_p=dropout_p,
+            is_causal=is_causal, scale=scale, used_len=used_len,
+            prefix_len=prefix_len, t_idx=t_idx, cache_key_id=cid,
+        )
     import torch_npu
 
     B, H, Sq, D = query.shape

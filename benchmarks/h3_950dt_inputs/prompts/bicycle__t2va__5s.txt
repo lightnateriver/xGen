@@ -1,0 +1,7 @@
+integrated_multimodal_description: [Shot 1] Naturalistic live action in a daylight bicycle workshop. A woman with a chin-length black bob, rust-orange overshirt, cream T-shirt and dark jeans sits on the left. A man with short black hair, a navy work jacket, gray T-shirt and olive chinos sits on the right. A single teal bicycle rests between and behind their wooden stools. The frosted-glass exit is on the left, with an unbranded pegboard and tools on the right. The woman looks at the man and asks in clear Mandarin (S1): <d>[Chinese] 推出去试试？</d> The man listens without speaking.
+[Shot 2] At 00:01.800, hard cut to a medium close-up of the man over the woman's shoulder. He nods and replies in a lower Mandarin voice (S2): <d>[Chinese] 好，我扶后座。</d> Only his lips move as he speaks.
+[Shot 3] At 00:03.500, hard cut to a wide two-shot. The woman plants both feet and pushes off her stool. The man follows, leaning forward before straightening. The two stools scrape softly as their weight shifts. The woman takes the handlebar and the man steadies the saddle. Hold the final action naturally through 5.00 seconds.
+
+overall_soundscape: Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps.
+
+non_diegetic_music: N/A

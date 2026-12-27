@@ -32,22 +32,50 @@ except ImportError:
 
 logging.basicConfig(level=logging.INFO)
 
+# Ascend npu_quant_matmul hardware/operator output-feature cap (H3 adaln_proj is 96768 > 65535).
+NPU_QUANT_MATMUL_MAX_OUT_FEATURES = 65535
+
 
 class WeightQuantLinearModule(nn.Module):
     def __init__(self, weight, bias, name=None):
         super(WeightQuantLinearModule, self).__init__()
-        quant_weight, pertoken_weight_scale = torch_npu.npu_dynamic_quant(weight.npu())
-        # Copy to CPU then immediately free NPU tensors to reduce peak NPU memory
-        w_cpu = quant_weight.cpu()
-        scale_cpu = pertoken_weight_scale.cpu()
-        del quant_weight, pertoken_weight_scale
-        self.register_parameter('weight', torch.nn.Parameter(w_cpu, requires_grad=False))
-        self.register_parameter('antiquant_scale', torch.nn.Parameter(scale_cpu, requires_grad=False))
-        if bias is not None:
-            self.register_parameter('bias', torch.nn.Parameter(bias.cpu(), requires_grad=False))
+        keep_on_npu = weight.device.type == "npu"
+        w_npu = weight if keep_on_npu else weight.npu()
+        quant_weight, pertoken_weight_scale = torch_npu.npu_dynamic_quant(w_npu)
+        if keep_on_npu:
+            self.register_parameter('weight', torch.nn.Parameter(quant_weight.contiguous(), requires_grad=False))
+            self.register_parameter('antiquant_scale', torch.nn.Parameter(pertoken_weight_scale.contiguous(), requires_grad=False))
+            if bias is not None:
+                self.register_parameter('bias', torch.nn.Parameter(bias.to(quant_weight.device).contiguous(), requires_grad=False))
+            else:
+                self.register_parameter('bias', None)
         else:
-            self.register_parameter('bias', None)
-        self.out_features, self.in_features = w_cpu.shape
+            # Copy to CPU then immediately free NPU tensors to reduce peak NPU memory
+            w_cpu = quant_weight.cpu()
+            scale_cpu = pertoken_weight_scale.cpu()
+            del quant_weight, pertoken_weight_scale
+            self.register_parameter('weight', torch.nn.Parameter(w_cpu, requires_grad=False))
+            self.register_parameter('antiquant_scale', torch.nn.Parameter(scale_cpu, requires_grad=False))
+            if bias is not None:
+                self.register_parameter('bias', torch.nn.Parameter(bias.cpu(), requires_grad=False))
+            else:
+                self.register_parameter('bias', None)
+        self.out_features, self.in_features = self.weight.shape
+
+    def swap_output_halves_for_swiglu(self) -> bool:
+        if self.weight.ndim != 2 or self.weight.shape[0] % 2 != 0:
+            return False
+        half = self.weight.shape[0] // 2
+        with torch.no_grad():
+            for t in (self.weight.data, self.antiquant_scale.data):
+                first = t[:half].clone()
+                t[:half].copy_(t[half:])
+                t[half:].copy_(first)
+            if self.bias is not None and self.bias.shape[0] == self.weight.shape[0]:
+                first = self.bias.data[:half].clone()
+                self.bias.data[:half].copy_(self.bias.data[half:])
+                self.bias.data[half:].copy_(first)
+        return True
 
     def forward(self, x):
         ori_shape = x.shape
@@ -166,25 +194,71 @@ def enable_weight_quant_linear(
         if not hasattr(layer, 'weight') or layer.weight is None:
             continue
 
+        # Guard against NPU quant_matmul out_features limit (e.g. H3 adaln_proj 96768 > 65535)
+        if (device_type() == "npu"
+                and getattr(layer, "weight", None) is not None
+                and layer.weight.ndim == 2
+                and layer.weight.shape[0] > NPU_QUANT_MATMUL_MAX_OUT_FEATURES):
+            if rank == 0:
+                logging.getLogger("matmul").info(
+                    "Skipping NPU quant for %s: out_features=%d exceeds limit %d",
+                    name, layer.weight.shape[0], NPU_QUANT_MATMUL_MAX_OUT_FEATURES,
+                )
+            continue
+
         # undo lora rename operation
         clean_name = name.replace(".base_layer", "")
 
-        # Option C: Move weight to CPU and free NPU memory before quantization
-        weight_cpu = layer.weight.data.cpu()
-        if hasattr(layer, 'bias') and layer.bias is not None:
-            bias_cpu = layer.bias.data.cpu()
-        else:
-            bias_cpu = None
+        # Keep resident weights on NPU for Ascend 950 MXFP / fast quantization; avoid redundant D2H/H2D
+        on_npu = layer.weight.device.type == "npu"
+        w_src = layer.weight.data
+        b_src = layer.bias.data if (hasattr(layer, 'bias') and layer.bias is not None) else None
         del layer.weight
         if hasattr(layer, 'bias') and layer.bias is not None:
             del layer.bias
 
         # 选择量化模块类型
-        if 'w4a4' in dtype and quant_config.should_use_w4a4(name):
-            quant_module = WeightQuantLinearModule_w4a4(weight_cpu.npu(), bias_cpu, name)
+        should_w4a4 = getattr(quant_config, "should_use_w4a4", None)
+        if dtype == "mxfp8":
+            from x_base.operator.npu_950.quant_linear_950 import Mxfp8LinearModule950
+            quant_module = Mxfp8LinearModule950(w_src, b_src, name)
+        elif dtype == "mxfp4":
+            from x_base.operator.npu_950.quant_linear_950 import Mxfp4LinearModule950, Mxfp8LinearModule950
+            mxfp4_scope = os.environ.get("XGEN_950_MXFP4_SCOPE", "all").strip().lower()
+            is_qkvo = any(k in name for k in (".to_q", ".to_k", ".to_v", ".to_out"))
+            if mxfp4_scope == "qkvo_mxfp8_ffn" and not is_qkvo:
+                quant_module = Mxfp8LinearModule950(w_src, b_src, name)
+            elif mxfp4_scope == "ffn_mxfp4_qkvo_mxfp8" and is_qkvo:
+                quant_module = Mxfp8LinearModule950(w_src, b_src, name)
+            elif mxfp4_scope == "ffn_mxfp4_qkvo_int8" and is_qkvo:
+                quant_module = WeightQuantLinearModule(w_src if on_npu else w_src.npu(), b_src, name)
+            elif mxfp4_scope == "down_mxfp4_rest_int8" and (".ff.net.2" not in name):
+                quant_module = WeightQuantLinearModule(w_src if on_npu else w_src.npu(), b_src, name)
+            elif mxfp4_scope == "mid_ffn_mxfp4_rest_int8":
+                import re as _re
+                _m = _re.search(r"transformer_blocks\.(\d+)\.", name)
+                _blk = int(_m.group(1)) if _m else -1
+                if is_qkvo or not (5 <= _blk <= 44) or (".ff." not in name):
+                    quant_module = WeightQuantLinearModule(w_src if on_npu else w_src.npu(), b_src, name)
+                else:
+                    quant_module = Mxfp4LinearModule950(w_src, b_src, name)
+            elif mxfp4_scope == "qkvo" and not is_qkvo:
+                # Keep non-QKVO in BF16; restore deleted weight/bias and skip
+                layer.weight = torch.nn.Parameter(w_src, requires_grad=False)
+                if b_src is not None:
+                    layer.bias = torch.nn.Parameter(b_src, requires_grad=False)
+                del w_src, b_src
+                continue
+            else:
+                quant_module = Mxfp4LinearModule950(w_src, b_src, name)
+        elif dtype == "mxfp4_dual":
+            from x_base.operator.npu_950.quant_linear_950 import Mxfp4DualScaleLinearModule950
+            quant_module = Mxfp4DualScaleLinearModule950(w_src, b_src, name)
+        elif 'w4a4' in dtype and callable(should_w4a4) and should_w4a4(name):
+            quant_module = WeightQuantLinearModule_w4a4(w_src if on_npu else w_src.npu(), b_src, name)
         else:
-            quant_module = WeightQuantLinearModule(weight_cpu.npu(), bias_cpu, name)
-        del weight_cpu
+            quant_module = WeightQuantLinearModule(w_src if on_npu else w_src.npu(), b_src, name)
+        del w_src, b_src
 
         # 替换模块
         if '.' in clean_name:

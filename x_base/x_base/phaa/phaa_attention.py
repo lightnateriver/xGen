@@ -32,7 +32,7 @@ import torch
 
 # ✅ Import from sub-modules to avoid circular dependency (P1-1)
 from x_base.phaa.globals import get_phaa_split_num          # P0-2: not get_pad
-from x_base.sequence_parallelism import get_pad             # P0-2: correct source
+from x_base.sequence_parallelism.padding import get_pad_manager             # P0-2: correct source
 from x_base.operator import attention_manager               # P0-3: explicit import
 
 
@@ -90,13 +90,13 @@ def run_phaa_attention(
             return x
         # (W_S, S, B, N, D) -> (B, N, W_S*S, D)
         x = x.flatten(0, 1).permute(1, 2, 0, 3)
-        if get_pad(pad_key) > 0:
-            x = x.narrow(2, 0, x.shape[2] - get_pad(pad_key))
+        if get_pad_manager().get(pad_key) > 0:
+            x = x.narrow(2, 0, x.shape[2] - get_pad_manager().get(pad_key))
         return x
 
     def reshape_after_attention(x):
         # (B, N, W_S*S, D) -> (W_S, S, B, N*D)
-        x = apply_pad(x, pad=get_pad(pad_key), dim=2)
+        x = apply_pad(x, pad=get_pad_manager().get(pad_key), dim=2)
         return x.unflatten(2, (W_S, -1)).permute(2, 3, 0, 1, 4).flatten(-2, -1)
 
     # --- prepare shapes ---
@@ -165,7 +165,7 @@ def run_phaa_attention(
     # --- prepare per-chunk buffers (variable size) ---
     def gather_shape(seq, chunk_heads):
         if direct_gather:
-            return (B, chunk_heads, W_S * seq - get_pad(pad_key), D)
+            return (B, chunk_heads, W_S * seq - get_pad_manager().get(pad_key), D)
         return (W_S, seq, B, chunk_heads, D)
 
     query_a2a_bufs = [torch.empty(gather_shape(Sq, cs), device=query.device, dtype=query.dtype)

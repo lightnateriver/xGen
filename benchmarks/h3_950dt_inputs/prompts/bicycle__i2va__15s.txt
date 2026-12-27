@@ -1,0 +1,11 @@
+For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.
+
+integrated_multimodal_description: [Shot 1] Start on the exact seated two-shot in <Picture 1>. Preserve both faces, wardrobe, positions, stools and the teal bicycle. The woman looks at the man and asks in clear Mandarin (S1): <d>[Chinese] 推出去试试？</d> The man listens without speaking.
+[Shot 2] At 00:01.800, hard cut to a medium close-up of the man over the woman's shoulder. He nods and replies in a lower Mandarin voice (S2): <d>[Chinese] 好，我扶后座。</d> Only his lips move as he speaks.
+[Shot 3] At 00:03.500, hard cut to a wide two-shot. The woman plants both feet and pushes off her stool. The man follows, leaning forward before straightening. The two stools scrape softly as their weight shifts. The woman takes the handlebar and the man steadies the saddle.
+[Shot 4] At 00:05.500, cut to a lateral tracking shot as both take several steps left toward the frosted-glass door. The teal bicycle rolls beside them on the concrete. The woman (S1) says: <d>[Chinese] 门口有个坎。</d> The man (S2) answers after she finishes: <d>[Chinese] 我看着后轮。</d> Both slow beside the door.
+[Shot 5] At 00:10.200, cut to a medium-wide angle by the door. The woman (S1) opens the latch and says: <d>[Chinese] 现在可以走了。</d> The man (S2) replies: <d>[Chinese] 慢一点。</d> [Shot 6] At 00:12.600, cut wide from just outside the doorway. They push the same bicycle through the threshold, the front wheel crossing first and the man guiding the rear wheel behind it. She glances back as they stop. Hold the final action naturally through 15.00 seconds.
+
+overall_soundscape: Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick. The latch clicks and the tires bump once over the threshold.
+
+non_diegetic_music: N/A

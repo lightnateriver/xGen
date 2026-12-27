@@ -19,6 +19,13 @@ def select_residency(features):
         raise ValueError("NPU residency features must be nonnegative integers")
     c, d = features.condition_tokens, features.dit_tokens
     pure = features.largest_video_bytes == 0 and features.audio_encodes == 0
+    # Ascend 950 DT / A5 (96 GiB HBM) has ~1.5x headroom over 64 GiB 910B1.
+    from x_base.device import get_npu_total_memory_gib, is_ascend_950
+    if is_ascend_950() and get_npu_total_memory_gib() >= 85.0:
+        if pure and c <= 180000 and d <= 520000:
+            return "resident", "ascend950_96g_pure_image_resident", True
+        if c <= 160000 and d <= 520000:
+            return "resident", "ascend950_96g_mixed_resident", True
     if pure and c <= 114194 and d <= 336664:
         return "resident", "pure_image_within_resident_limits", True
     short = (features.largest_video_bytes <= SHORT_VIDEO_BYTES

@@ -11,6 +11,17 @@ LIBRARIES = ("libh3_quanta2a_ops.so", "libvc_laser_gain_head_cache.so",
 _registered = False
 
 
+PROFILES_950 = {
+    "950_s0_base": "Ascend950BasePipeline",
+    "950_bf16": "Ascend950BasePipeline",
+    "950_step1": "Ascend950Step1Pipeline",
+    "950_step1_adaln_int8": "Ascend950Step1Pipeline",
+    "950_step5a3": "Ascend950Step5a3Pipeline",
+    "950_step5a3_adaln_int8": "Ascend950Step5a3Pipeline",
+}
+VALID_PROFILES = {"performance", "compatible", *PROFILES_950}
+
+
 @dataclass(frozen=True)
 class Config:
     profile: str
@@ -24,8 +35,11 @@ class Config:
         if enabled == "0":
             return None
         profile = os.environ.get("XGEN_OMNI_PROFILE", "performance")
-        if profile not in {"performance", "compatible"}:
-            raise ValueError("XGEN_OMNI_PROFILE must be performance or compatible")
+        if profile not in VALID_PROFILES:
+            raise ValueError(
+                "XGEN_OMNI_PROFILE must be performance, compatible, or one of "
+                + ", ".join(sorted(PROFILES_950))
+            )
         default = Path(__file__).resolve().parent / "npu"
         return cls(profile, Path(os.environ.get("XGEN_OMNI_BUNDLE", default)).resolve())
 
@@ -50,8 +64,11 @@ def register():
         config.install_vendor()
     from vllm_omni.diffusion.registry import register_diffusion_model
 
-    pipeline = "PerformancePipeline" if config.profile == "performance" else "CompatiblePipeline"
+    if config.profile in PROFILES_950:
+        pipeline = PROFILES_950[config.profile]
+    else:
+        pipeline = "PerformancePipeline" if config.profile == "performance" else "CompatiblePipeline"
     for architecture in ARCHITECTURES:
         register_diffusion_model(architecture, "x_vllm_omni.pipeline", pipeline)
     _registered = True
-    LOG.info("xGen H3 registered profile=%s", config.profile)
+    LOG.info("xGen H3 registered profile=%s pipeline=%s", config.profile, pipeline)

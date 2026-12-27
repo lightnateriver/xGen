@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xgen-vllm-omni"
-version = "0.7.2.dev36"
-description = "Opt-in xGen MiniMax-H3 backend for vLLM-Omni on Ascend"
+version = "0.7.4"
+description = "Opt-in xGen MiniMax-H3 backend for vLLM-Omni on Ascend (910B3 and 950 DT)"
 requires-python = ">=3.10"
 
 [project.entry-points."vllm_omni.general_plugins"]

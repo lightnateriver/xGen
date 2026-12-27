@@ -15,9 +15,24 @@ from vllm_omni.diffusion.models.minimax_h3.pipeline_minimax_h3 import (
 )
 
 from .dit import REQUEST, RequestState, XGenDiT, accelerate_blocks
+from .dit_950 import (
+    XGen950BaseDiT,
+    XGen950Step1DiT,
+    XGen950Step5a3DiT,
+    accelerate_blocks_950,
+)
 from .vae import install_vae
 from .padding import sp8_padded_length
-from .resident import enable_residency, internal_format, pack_block, pack_decoder, prefill, timed
+from .resident import (
+    enable_residency,
+    enable_residency_950,
+    internal_format,
+    offload_adaln_once_950,
+    pack_block,
+    pack_decoder,
+    prefill,
+    timed,
+)
 
 logger = logging.getLogger("vllm_omni.xgen")
 
@@ -59,7 +74,8 @@ class CompatiblePipeline(MiniMaxH3Pipeline):
             and pc.tensor_parallel_size == 1
         )
         if self._sp8 and self.video_vae is not None:
-            install_vae(self.video_vae, fast=self.profile == "performance")
+            is_950 = self.profile.startswith("950_")
+            install_vae(self.video_vae, fast=self.profile == "performance" or is_950, use_950=is_950)
 
     @contextmanager
     def _trace(self, phase):
@@ -67,7 +83,8 @@ class CompatiblePipeline(MiniMaxH3Pipeline):
             yield
             return
         state = RequestState()
-        state.profiling = (self.profile == "performance" and self._sp8
+        state.profiling = ((self.profile == "performance" or self.profile.startswith("950_"))
+                           and self._sp8
                            and self.od_config.enable_diffusion_pipeline_profiler)
         if state.profiling:
             torch.npu.reset_peak_memory_stats(self.device)
@@ -211,3 +228,142 @@ class PerformancePipeline(CompatiblePipeline):
             with timed(state, "adaln_prefill"):
                 prefill(self.transformer, inputs, state)
         return inputs
+
+
+class _Ascend950Pipeline(CompatiblePipeline):
+    """Base Ascend 950 DT MiniMax-H3 pipeline using xGen 950DT Triton + Ascend C kernels."""
+
+    _xgen_950_quant_int8: bool = True
+    _xgen_950_pack_nz: bool = False
+
+    def __init__(self, *, od_config, prefix=""):
+        super().__init__(od_config=od_config, prefix=prefix)
+        ref = getattr(self, "transformers_ref", None)
+        mode = getattr(self._transformer_cls, "_xgen_950_mode", "step1")
+        if self._sp8 and ref is not None and ref is not self.transformer:
+            accelerate_blocks_950(ref, mode)
+        res_mode = (
+            enable_residency_950(self, quant_int8=self._xgen_950_quant_int8)
+            if (self._sp8 and isinstance(self.transformer, self._transformer_cls))
+            else False
+        )
+        self._resident_mode_950 = res_mode  # "direct" | "dlo" | False
+        self._resident = res_mode == "dlo"
+        self._loaded_vae = set()
+        self._decoder_nz = 0
+        logger.info(
+            "xGen 950DT H3 profile=%s resident_mode=%s partition=%s quant_int8=%s",
+            self.profile, self._resident_mode_950, self.partition, self._xgen_950_quant_int8,
+        )
+
+    @contextmanager
+    def _resident_dit_layers_on_device(self, *, enabled=True):
+        state = REQUEST.get()
+        if not self._resident or not enabled or state is None:
+            with super()._resident_dit_layers_on_device(enabled=enabled):
+                yield
+            return
+        controller = self._dlo_residency_controller
+        group = controller._resident_layer_group
+        copy = not group._gpu_buffers
+        with timed(state, "dit_load"):
+            controller.load_resident_layers()
+        try:
+            if copy:
+                state.hits["dit_upload_bytes"] += sum(t.nbytes for g in group._gpu_buffers for t in g.values())
+            else:
+                state.hits["dit_reuse"] += 1
+            if self._xgen_950_quant_int8 and self._xgen_950_pack_nz:
+                with timed(state, "dit_nz"), internal_format():
+                    for block in self.transformer.blocks:
+                        pack_block(block, self.device, state)
+            cache = self.transformer.adaln_cache
+            hits, misses = cache.hits, cache.misses
+            yield
+            state.hits["adaln_hits"] += cache.hits - hits
+            state.hits["adaln_misses"] += cache.misses - misses
+        finally:
+            with timed(state, "dit_release"):
+                controller.offload_resident_layers()
+
+    @contextmanager
+    def _component_on_device(self, component):
+        state = REQUEST.get()
+        video = self.video_vae
+        if component is self.audio_vae:
+            name = "audio"
+        elif video is not None and (component is video or component is video.encoder_component):
+            name = "encoder"
+        elif video is not None and component is video.decoder_component:
+            name = "decoder"
+        else:
+            name = None
+        if not self._resident or name is None or state is None:
+            with super()._component_on_device(component):
+                yield
+            return
+        if name not in self._loaded_vae:
+            with timed(state, name + "_load"):
+                if (name == "decoder" and video.decode_dtype == torch.float16
+                        and video._decoder_stager is not None and getattr(video.model, "use_vit_decoder", False)):
+                    self._decoder_nz = pack_decoder(video, self.device)
+                elif name == "encoder":
+                    video.encoder_component.load_to_device()
+                else:
+                    component.load_to_device()
+            self._loaded_vae.add(name)
+            state.hits[name + "_load"] += 1
+        else:
+            state.hits[name + "_reuse"] += 1
+        if name == "decoder":
+            state.hits["decoder_nz"] = self._decoder_nz
+        with timed(state, name + "_active"):
+            yield
+
+    def _release_stage_cache(self):
+        if getattr(self, "_resident", False) and self._dlo_component_cache is not None:
+            self._dlo_component_cache.release_if_needed()
+        else:
+            super()._release_stage_cache()
+
+    def _build_denoise_inputs(self, **kwargs):
+        if (self._sp8 and kwargs.get("pad_seq_len") is None and not kwargs.get("guide_blocks")
+                and kwargs.get("keep_steps") is None and not kwargs.get("refine")):
+            kwargs["pad_seq_len"] = aligned_length(kwargs)
+        inputs = super()._build_denoise_inputs(**kwargs)
+        state = REQUEST.get()
+        if self._resident_mode_950 == "direct" and state is not None:
+            offload_adaln_once_950(self.transformer, state)
+            with timed(state, "adaln_prefill"):
+                prefill(self.transformer, inputs, state)
+        elif self._resident and state is not None:
+            with timed(state, "adaln_prefill"):
+                prefill(self.transformer, inputs, state)
+        return inputs
+
+
+class Ascend950BasePipeline(_Ascend950Pipeline):
+    """Ascend 950 DT S0_base: keeps Omni BF16 DiT calculation precision + xGen 950DT lossless acceleration."""
+
+    profile = "950_s0_base"
+    _transformer_cls = XGen950BaseDiT
+    _xgen_950_quant_int8 = False
+    _xgen_950_pack_nz = False
+
+
+class Ascend950Step1Pipeline(_Ascend950Pipeline):
+    """Ascend 950 DT Step1_adaln_int8: INT8 GEMM + HiF8 M4.3 fused FA + 950DT Triton fusions."""
+
+    profile = "950_step1"
+    _transformer_cls = XGen950Step1DiT
+    _xgen_950_quant_int8 = True
+    _xgen_950_pack_nz = False
+
+
+class Ascend950Step5a3Pipeline(_Ascend950Pipeline):
+    """Ascend 950 DT Step5a3_adaln_int8: Step1 + HiF8 M4.3 BSA (sp=0.70, skip=2, end=16)."""
+
+    profile = "950_step5a3"
+    _transformer_cls = XGen950Step5a3DiT
+    _xgen_950_quant_int8 = True
+    _xgen_950_pack_nz = False

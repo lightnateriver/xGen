@@ -162,7 +162,7 @@ def _swiglu(ff):
     return forward
 
 
-def install_vae(vae, *, fast):
+def install_vae(vae, *, fast, use_950=False):
     model = vae.model
     if not getattr(model, "use_vit_decoder", False) or getattr(vae, "encode_only", False):
         return
@@ -173,7 +173,8 @@ def install_vae(vae, *, fast):
     if vae.decode_dtype != torch.float16:
         return
     for module in model.decoder.modules():
-        if (type(module).__name__ == "Attention" and module.dim_head == 64 and not module.spatial_parallel
+        if (not use_950 and type(module).__name__ == "Attention" and module.dim_head == 64
+                and not module.spatial_parallel
                 and all(isinstance(norm, nn.RMSNorm) and norm.weight is None
                         for norm in (module.norm_q, module.norm_k))):
             module.forward = _attention(module)

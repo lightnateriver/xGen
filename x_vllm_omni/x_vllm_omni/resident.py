@@ -99,6 +99,75 @@ def enable_residency(pipeline):
     return True
 
 
+def enable_residency_950(pipeline, *, quant_int8: bool):
+    """Resident 50-layer SP8 deployment on 96 GiB Ascend 950 DT (both BF16 and INT8).
+
+    Returns ``"dlo"`` when using DLO 50-layer resident storage, ``"direct"`` when
+    DLO is omitted (recommended on 96 GiB 950DT to avoid host pinned-DMA limits
+    and eliminate per-request text-encoder/VAE offload), or ``False`` otherwise.
+    """
+    config = pipeline.od_config
+    mode = os.getenv("XGEN_OMNI_RESIDENT", "1")
+    if mode not in ("0", "1"):
+        raise ValueError("XGEN_OMNI_RESIDENT must be 0 or 1")
+    if mode == "0":
+        return False
+    model = pipeline.transformer
+    policy = resolve_offload(config)
+    if (len(model.blocks) != 50
+            or getattr(config.parallel_config, "use_hsdp", False)
+            or getattr(config, "lora_path", None)
+            or getattr(config, "enable_lora", False)
+            or getattr(pipeline, "transformers_ref", None) is not None
+            or torch.npu.mem_get_info(pipeline.device)[1] < 80 * GIB):
+        return False
+
+    if policy.strategy == OffloadStrategy.NONE:
+        # Pure 96 GiB NPU residency: zero pinned host RAM, zero text/VAE offload.
+        # Wide BF16 adaln_proj weights (26 GiB) are moved lazily to unpinned CPU RAM
+        # after load_weights completes, leaving 38.5 GiB (BF16) or 16 GiB (INT8) on NPU.
+        # Bump AdaLN cache from Omni's 256 MiB default to 1 GiB so 3-timestep i2va/ref2va
+        # schedules (~380 MiB) never LRU-thrash across steps.
+        config_cache = getattr(config, "cache_config", None)
+        if isinstance(config_cache, dict):
+            explicit = "minimax_h3_adaln_cache_mb" in config_cache
+        else:
+            explicit = getattr(config_cache, "minimax_h3_adaln_cache_mb", None) is not None
+        if not explicit or not model.adaln_cache.max_bytes:
+            model.adaln_cache.max_bytes = max(int(model.adaln_cache.max_bytes or 0), 2 * GIB)
+        LOG.info("xGen 950DT direct resident SP8: quant_int8=%s AdaLN budget=%d MiB",
+                 quant_int8, model.adaln_cache.max_bytes >> 20)
+        return "direct"
+
+    if quant_int8 and enable_residency(pipeline):
+        return "dlo"
+    return False
+
+
+def offload_adaln_once_950(model, state):
+    """Move wide 50x BF16 adaln_proj weights (~26 GiB) to regular CPU RAM once after load_weights."""
+    if getattr(model, "_xgen_950_adaln_offloaded", False):
+        return
+    moved = 0
+    for block in model.blocks:
+        proj = block.adaln_proj
+        linear = getattr(proj, "linear", None)
+        if linear is None:
+            continue
+        if linear.weight.device.type != "cpu":
+            linear.to("cpu")
+            moved += 1
+        proj._offload_weights = True
+    if moved:
+        torch.npu.empty_cache()
+        if state is not None:
+            state.hits["adaln_cpu_offloaded"] += moved
+        LOG.info("xGen 950DT offloaded %d adaln_proj layers to CPU RAM (~26 GiB HBM freed)", moved)
+    if int(model.adaln_cache.max_bytes or 0) < 2 * GIB:
+        model.adaln_cache.max_bytes = 2 * GIB
+    model._xgen_950_adaln_offloaded = True
+
+
 def _version(tensor):
     return (id(tensor), tensor.data_ptr(), None if tensor.is_inference() else tensor._version)
 

@@ -16,9 +16,18 @@ class _H3FastVaeAttnProcessor:
 
     def __call__(self, attn, hidden_states, rotary_emb=None):
         import torch_npu
-        from x_base.operator.npu_fusion import quanta2a_ops
+        from x_base.device import is_ascend_950
 
-        if (rotary_emb is not None and len(rotary_emb) == 2
+        if not is_ascend_950():
+            try:
+                from x_base.operator.npu_fusion import quanta2a_ops
+            except Exception:
+                quanta2a_ops = None
+        else:
+            quanta2a_ops = None
+
+        if (quanta2a_ops is not None
+                and rotary_emb is not None and len(rotary_emb) == 2
                 and hidden_states.device.type == "npu"
                 and attn.dim_head == 64 and (attn.heads % 4) == 0
                 and getattr(attn.norm_q, "weight", None) is None

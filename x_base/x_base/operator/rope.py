@@ -45,7 +45,9 @@ class RopeManager:
         self.is_rope_fused = False
 
     def enable_rope_fused(self):
-        if not ASCEND_CLOUD_AVAILABLE and not AVAILABLE_MINDIESD:
+        from x_base.device import is_ascend_950
+
+        if not ASCEND_CLOUD_AVAILABLE and not AVAILABLE_MINDIESD and not is_ascend_950():
             logger.error("Not install CANN-OPS or MINDIE. Now using base rope")
         else:
             self.is_rope_fused = True

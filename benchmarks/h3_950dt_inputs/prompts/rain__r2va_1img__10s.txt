@@ -1,0 +1,27 @@
+subject_definitions:
+<Subject 1> is a fictional Chinese woman around 30 with an oval face, long dark hair in a low ponytail, an ochre-yellow rain jacket over a gray knit top, navy straight trousers and off-white flat trainers, with identity and wardrobe from <Picture 1>.
+<Subject 2> is a fictional Chinese man around 35 with a broad face, short neat black hair, a teal waterproof jacket over a cream T-shirt, slate trousers and dark flat shoes, with identity and wardrobe from <Picture 1>.
+<Subject 3> is one plain navy umbrella with one shaft, one handle and a coherent canopy, using <Picture 1> for its visual details.
+<Subject 4> is the entrance of an unbranded tea shop at rainy blue hour, with warm shop light from the right, a dry landing under an awning, one low wide step and wet pavement extending to the left, using <Picture 1> for location and lighting.
+<Picture 1> is the opening-composition reference for [Shot 1], providing subject placement and scene geometry without requiring an exact copied frame.
+
+summary:
+[reference generation] Generate a 10-second dialogue and action scene with <Subject 1> and <Subject 2>, preserving <Subject 3> and <Subject 4>. <Picture 1> guides the opening composition.
+
+retention_analysis:
+<Subject 1> (all shots): fully_preserved - retain the woman's face, hair and clothes.
+<Subject 2> (all shots): fully_preserved - retain the man's face, hair and clothes.
+<Subject 3> (all shots): fully_preserved - retain the same props and their geometry.
+<Subject 4> (all shots): fully_preserved - retain the same layout and lighting.
+<Picture 1> ([Shot 1]): partially_preserved - retain opening composition and generate new motion.
+
+detailed_description:
+Naturalistic live action with readable faces and coherent motion. Only the current speaker moves their lips; the listener remains silent. Both faces remain readable during the change from shop light to outdoor blue light. Wet reflections belong to the pavement rather than creating duplicate people. The umbrella has one continuous shaft and does not split into multiple canopies.
+[Shot 1] Naturalistic live action, an eye-level medium-wide two-shot establishes the entrance of an unbranded tea shop at rainy blue hour, with warm shop light from the right, a dry landing under an awning, one low wide step and wet pavement extending to the left. Use <Picture 1> as the opening composition reference, keeping <Subject 1>, <Subject 2>, <Subject 3> and <Subject 4> consistent. The woman stands on the left and the man on the right on the same dry entrance landing. He holds one closed plain navy umbrella vertically, its tip beside his right foot. Her hands are empty. Both faces are clearly lit by the warm shop light despite the cooler rainy background. The camera holds a static shot with both faces clear. The man glances out at the rain, then back toward the woman, keeping the umbrella closed with its tip on the ground. The woman watches his face without moving her lips. <Subject 2>, the man (S1) says in a slightly lower, even Mandarin voice: <d>[Chinese] 雨小一点了。</d> 
+[Shot 2] At 00:01.800, the camera cuts to an over-the-shoulder medium close-up of the woman listening and replying, with only a small shoulder edge of the other person in the foreground. The woman answers with a small nod and shifts her weight onto both feet. The man stays silent at the edge of the frame, still holding the closed umbrella and giving her room to move. <Subject 1>, the woman (S2) says in a clear mid-pitched Mandarin voice: <d>[Chinese] 走吧，你撑伞。</d> 
+[Shot 3] At 00:03.500, the camera cuts to a full-body wide two-shot with both pairs of feet visible and enough room for the action. The man raises the closed umbrella away from both faces and opens it above their heads in one continuous action. The woman steps half a pace toward him. He grips the single handle with one hand, keeping the open canopy above them rather than passing through their heads. Both are silent during this action; their lips stay relaxed. 
+[Shot 4] At 00:05.500, the camera cuts to a lateral medium-wide tracking shot following the two people with small amplitude at slow speed, keeping their hands and feet readable. Both turn left and carefully step down from the single low entrance step onto wet pavement. The man holds the umbrella overhead and the woman stays beside him beneath the same canopy. The camera tracks left slowly while keeping their feet and the step visible. <Subject 1>, the woman (S2) says in a clear mid-pitched Mandarin voice: <d>[Chinese] 台阶有点滑。</d> <Subject 2>, the man (S1) waits until she finishes and replies: <d>[Chinese] 你慢一点走。</d> Allow the motion to settle naturally and hold the resulting state through 10.00 seconds without another cut or an extra line of dialogue.
+
+overall_soundscape: Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.
+
+non_diegetic_music: N/A

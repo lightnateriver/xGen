@@ -4,10 +4,12 @@
 
 安装和资产准备集中在模型文档，运行命令集中在视频、图像和在线指南；设备差异与开关分开说明。源码目录按模型组织，文档按使用任务和职责组织。
 
-**V0.7.3 的 8 × 910B3 性能复现**从[独立 xGen 与 Omni + xGen 交接](H3-NPU-V073-HANDOFF.md)开始。通用单次生成可使用 [5090 脚本](../example/diffusers/scripts/infer_minimax_h3_ref2va_cuda5090.sh) 和 [NPU B3 脚本](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)。参数、素材和配套 JSON 见[视频指南](H3-VIDEO-QUICKSTART.md#hardware-profiles)。
+**V0.7.4 的 8 × 950 DT 性能与精度复现**从[950 DT 复现与交接指南](H3-NPU-950DT-V074-HANDOFF.md)和[精度质检工具包](../tools/h3_qc/README.md)开始。**V0.7.3 的 8 × 910B3 性能复现**从[独立 xGen 与 Omni + xGen 交接](H3-NPU-V073-HANDOFF.md)开始。通用单次生成可使用 [950 DT 脚本](../example/diffusers/scripts/infer_minimax_h3_npu_950.sh)、[5090 脚本](../example/diffusers/scripts/infer_minimax_h3_ref2va_cuda5090.sh) 和 [NPU B3 脚本](../example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh)。参数、素材和配套 JSON 见[视频指南](H3-VIDEO-QUICKSTART.md#hardware-profiles)。
 
 | 需要做什么 | 文档 |
 |---|---|
+| **8 × Ascend 950 DT 部署、三档预设、Omni 插件与 Agent 交接（V0.7.4）** | [950 DT V0.7.4 交接指南](H3-NPU-950DT-V074-HANDOFF.md) · [基准原始 JSON](benchmarks/h3-v074-950dt-perf-and-qc.json) |
+| **MiniMax-H3 量化精度 + 色彩影调 + Gemini 多模态质检** | [精度质检工具包（`tools/h3_qc`）](../tools/h3_qc/README.md) · [标准扩写用例集](../benchmarks/h3_950dt_inputs/manifest_v2.json) |
 | 理解分层职责、组件归属和开发检查 | [架构](ARCHITECTURE.md) |
 | 配置环境、下载模型、准备 AdaLN 和 Refiner | [模型与资产](H3-MODELS.md) |
 | 文字、首尾帧、多媒体参考视频、5090/B3 配置与 2K | [视频生成](H3-VIDEO-QUICKSTART.md) |

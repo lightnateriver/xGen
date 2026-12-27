@@ -125,6 +125,11 @@ def run_video_request(pipe, args, parameters, *, output):
     if transformer is not None:
         transformer._h3_step_idx = 0
         transformer._h3_first_key = None
+    try:
+        from x_base.operator.attention import attention_manager
+        attention_manager.set_t_idx(-1)
+    except Exception:
+        pass
     from x_diffusers.adaptor.h3_runtime import begin_h3_attention_request as begin_request
 
     begin_request(pipe, args)

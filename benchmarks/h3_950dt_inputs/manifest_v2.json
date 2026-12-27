@@ -1,0 +1,1641 @@
+{
+  "cells": {
+    "rain__t2va__5s": {
+      "cell_id": "rain__t2va__5s",
+      "scene": "rain",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 3138,
+      "prompt_sha256": "d603e1e16303c96ffe3f821c591124f5b0b7e50d49d31c551c202cc5e40dbac7",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__t2va__5s.txt",
+      "images": []
+    },
+    "rain__t2va__10s": {
+      "cell_id": "rain__t2va__10s",
+      "scene": "rain",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 4149,
+      "prompt_sha256": "abf412859359ccf59858bb1a9a333a16c53083e24eb1bb5bd15d786b8b2f4f89",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "台阶有点滑。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "你慢一点走。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。台阶有点滑。你慢一点走。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__t2va__10s.txt",
+      "images": []
+    },
+    "rain__t2va__15s": {
+      "cell_id": "rain__t2va__15s",
+      "scene": "rain",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 5833,
+      "prompt_sha256": "dd853346c84e8fc40f37a6206d094c168441bb1d82423b6c648c724f9713e0cb",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "台阶有点滑。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "你慢一点走。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "往里面站点。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "好，这样不淋雨。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。台阶有点滑。你慢一点走。往里面站点。好，这样不淋雨。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__t2va__15s.txt",
+      "images": []
+    },
+    "rain__i2va__5s": {
+      "cell_id": "rain__i2va__5s",
+      "scene": "rain",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 3359,
+      "prompt_sha256": "defd33cf8a8cbe655f3f04f8b191ad28b877043cd84be4c7f2b065e04b966a49",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__i2va__5s.txt",
+      "images": [
+        "refs/rain/ref01.png"
+      ]
+    },
+    "rain__i2va__10s": {
+      "cell_id": "rain__i2va__10s",
+      "scene": "rain",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 4370,
+      "prompt_sha256": "f0cecd4ae6682e2c344cf2414453e8e8e12cececdec87166383c70f60924187b",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "台阶有点滑。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "你慢一点走。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。台阶有点滑。你慢一点走。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__i2va__10s.txt",
+      "images": [
+        "refs/rain/ref01.png"
+      ]
+    },
+    "rain__i2va__15s": {
+      "cell_id": "rain__i2va__15s",
+      "scene": "rain",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 6054,
+      "prompt_sha256": "195058f81f8f332571e24ea9af9ea569195cfc978e091adf116f63df06c33e2a",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "台阶有点滑。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "你慢一点走。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "往里面站点。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "好，这样不淋雨。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。台阶有点滑。你慢一点走。往里面站点。好，这样不淋雨。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__i2va__15s.txt",
+      "images": [
+        "refs/rain/ref01.png"
+      ]
+    },
+    "rain__r2va_1img__5s": {
+      "cell_id": "rain__r2va_1img__5s",
+      "scene": "rain",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 4381,
+      "prompt_sha256": "9c055b4f72dc695b430543edaca92220b0b82cf3cab2bbf443f802c53a7fe24a",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__r2va_1img__5s.txt",
+      "images": [
+        "refs/rain/ref01.png"
+      ]
+    },
+    "rain__r2va_1img__10s": {
+      "cell_id": "rain__r2va_1img__10s",
+      "scene": "rain",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 5007,
+      "prompt_sha256": "47591931ddbf15d8ced32e1e17ef60b1061dbba23660a5c9b5c123abaa40e579",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "台阶有点滑。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "你慢一点走。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。台阶有点滑。你慢一点走。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__r2va_1img__10s.txt",
+      "images": [
+        "refs/rain/ref01.png"
+      ]
+    },
+    "rain__r2va_1img__15s": {
+      "cell_id": "rain__r2va_1img__15s",
+      "scene": "rain",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 6223,
+      "prompt_sha256": "99b3d504947375f20f027a3fd78df71ba04126d31dd6dd32a06b3c2ac183f65f",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "台阶有点滑。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "你慢一点走。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "往里面站点。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "好，这样不淋雨。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。台阶有点滑。你慢一点走。往里面站点。好，这样不淋雨。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__r2va_1img__15s.txt",
+      "images": [
+        "refs/rain/ref01.png"
+      ]
+    },
+    "rain__r2va_5img__5s": {
+      "cell_id": "rain__r2va_5img__5s",
+      "scene": "rain",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 4828,
+      "prompt_sha256": "e252d364aa95131c39e8872cc7275d3dbd14073f05158c71773f7803acbc930d",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__r2va_5img__5s.txt",
+      "images": [
+        "refs/rain/ref01.png",
+        "refs/rain/ref02.png",
+        "refs/rain/ref03.png",
+        "refs/rain/ref04.png",
+        "refs/rain/ref05.png"
+      ]
+    },
+    "rain__r2va_5img__10s": {
+      "cell_id": "rain__r2va_5img__10s",
+      "scene": "rain",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 5444,
+      "prompt_sha256": "f16c7e805101d4c653298ef3d08a0e50edbbacb30dccfe9e38e78eb3fbb37836",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "台阶有点滑。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "你慢一点走。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。台阶有点滑。你慢一点走。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__r2va_5img__10s.txt",
+      "images": [
+        "refs/rain/ref01.png",
+        "refs/rain/ref02.png",
+        "refs/rain/ref03.png",
+        "refs/rain/ref04.png",
+        "refs/rain/ref05.png"
+      ]
+    },
+    "rain__r2va_5img__15s": {
+      "cell_id": "rain__r2va_5img__15s",
+      "scene": "rain",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 6660,
+      "prompt_sha256": "06c8123954557eda364696ac3d2fefe0c11daad7e5cabae279a3b82cc9ceed0b",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "雨小一点了。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "走吧，你撑伞。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "台阶有点滑。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "你慢一点走。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "往里面站点。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "好，这样不淋雨。"
+        }
+      ],
+      "target_dialogue_text": "雨小一点了。走吧，你撑伞。台阶有点滑。你慢一点走。往里面站点。好，这样不淋雨。",
+      "soundscape": "Light rain taps on the awning and umbrella canopy, with a quiet distant road wash. Jacket fabric rustles, the umbrella latch clicks once, and careful footfalls make small wet splashes on the pavement.",
+      "prompt_file": "prompts/rain__r2va_5img__15s.txt",
+      "images": [
+        "refs/rain/ref01.png",
+        "refs/rain/ref02.png",
+        "refs/rain/ref03.png",
+        "refs/rain/ref04.png",
+        "refs/rain/ref05.png"
+      ]
+    },
+    "bicycle__t2va__5s": {
+      "cell_id": "bicycle__t2va__5s",
+      "scene": "bicycle",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 1280,
+      "prompt_sha256": "445db0a72b8247f9dc9cfb976b47f756343d14fdd0dc14a001e181e8847f877b",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps.",
+      "prompt_file": "prompts/bicycle__t2va__5s.txt",
+      "images": []
+    },
+    "bicycle__t2va__10s": {
+      "cell_id": "bicycle__t2va__10s",
+      "scene": "bicycle",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 1633,
+      "prompt_sha256": "f9d0a55cdbc217c6328ad956366a18ea6983443150d343e6b35a0a823cbe6730",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        },
+        {
+          "shot": "[Shot 4]",
+          "speaker": "S1",
+          "text": "门口有个坎。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "我看着后轮。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。门口有个坎。我看着后轮。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick.",
+      "prompt_file": "prompts/bicycle__t2va__10s.txt",
+      "images": []
+    },
+    "bicycle__t2va__15s": {
+      "cell_id": "bicycle__t2va__15s",
+      "scene": "bicycle",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 2088,
+      "prompt_sha256": "884f411b28798d3db8cae618da192b7f7623c0b100a96e175e76fd0e5f805431",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        },
+        {
+          "shot": "[Shot 4]",
+          "speaker": "S1",
+          "text": "门口有个坎。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "我看着后轮。"
+        },
+        {
+          "shot": "[Shot 5]",
+          "speaker": "S1",
+          "text": "现在可以走了。"
+        },
+        {
+          "shot": "[Shot 5]",
+          "speaker": "S2",
+          "text": "慢一点。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。门口有个坎。我看着后轮。现在可以走了。慢一点。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick. The latch clicks and the tires bump once over the threshold.",
+      "prompt_file": "prompts/bicycle__t2va__15s.txt",
+      "images": []
+    },
+    "bicycle__i2va__5s": {
+      "cell_id": "bicycle__i2va__5s",
+      "scene": "bicycle",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 1092,
+      "prompt_sha256": "2c978354389282591f256f864bd649d90240ceafa0f1b9412fe773a96b1c7c51",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps.",
+      "prompt_file": "prompts/bicycle__i2va__5s.txt",
+      "images": [
+        "refs/bicycle/ref01.png"
+      ]
+    },
+    "bicycle__i2va__10s": {
+      "cell_id": "bicycle__i2va__10s",
+      "scene": "bicycle",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 1445,
+      "prompt_sha256": "ef0f35906662feb5f04388b80412b3eb20d9083307bc35b714f0d684169c3494",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        },
+        {
+          "shot": "[Shot 4]",
+          "speaker": "S1",
+          "text": "门口有个坎。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "我看着后轮。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。门口有个坎。我看着后轮。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick.",
+      "prompt_file": "prompts/bicycle__i2va__10s.txt",
+      "images": [
+        "refs/bicycle/ref01.png"
+      ]
+    },
+    "bicycle__i2va__15s": {
+      "cell_id": "bicycle__i2va__15s",
+      "scene": "bicycle",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 1900,
+      "prompt_sha256": "56957e1815c7373c3d5e6ba280d0f0e76b7a1f0db99fda2530a482691a13b0ac",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        },
+        {
+          "shot": "[Shot 4]",
+          "speaker": "S1",
+          "text": "门口有个坎。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "我看着后轮。"
+        },
+        {
+          "shot": "[Shot 5]",
+          "speaker": "S1",
+          "text": "现在可以走了。"
+        },
+        {
+          "shot": "[Shot 5]",
+          "speaker": "S2",
+          "text": "慢一点。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。门口有个坎。我看着后轮。现在可以走了。慢一点。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick. The latch clicks and the tires bump once over the threshold.",
+      "prompt_file": "prompts/bicycle__i2va__15s.txt",
+      "images": [
+        "refs/bicycle/ref01.png"
+      ]
+    },
+    "bicycle__r2va_1img__5s": {
+      "cell_id": "bicycle__r2va_1img__5s",
+      "scene": "bicycle",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 2062,
+      "prompt_sha256": "c7d0773ee1050607ca3f8b14ca6584aa76d71fac1a65991fe82c410b18fec613",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps.",
+      "prompt_file": "prompts/bicycle__r2va_1img__5s.txt",
+      "images": [
+        "refs/bicycle/ref01.png"
+      ]
+    },
+    "bicycle__r2va_1img__10s": {
+      "cell_id": "bicycle__r2va_1img__10s",
+      "scene": "bicycle",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 2444,
+      "prompt_sha256": "e075fb44ec4af58993fdb8319884f0ca8f5069e3259d3e90fff6b2c95d6e6a7a",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        },
+        {
+          "shot": "[Shot 4]",
+          "speaker": "S1",
+          "text": "门口有个坎。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "我看着后轮。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。门口有个坎。我看着后轮。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick.",
+      "prompt_file": "prompts/bicycle__r2va_1img__10s.txt",
+      "images": [
+        "refs/bicycle/ref01.png"
+      ]
+    },
+    "bicycle__r2va_1img__15s": {
+      "cell_id": "bicycle__r2va_1img__15s",
+      "scene": "bicycle",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 2927,
+      "prompt_sha256": "d724b78cb0f9b7eb83dbed808be96f49a64cb082a4c8d53f8940a76de30a467d",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        },
+        {
+          "shot": "[Shot 4]",
+          "speaker": "S1",
+          "text": "门口有个坎。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "我看着后轮。"
+        },
+        {
+          "shot": "[Shot 5]",
+          "speaker": "S1",
+          "text": "现在可以走了。"
+        },
+        {
+          "shot": "[Shot 5]",
+          "speaker": "S2",
+          "text": "慢一点。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。门口有个坎。我看着后轮。现在可以走了。慢一点。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick. The latch clicks and the tires bump once over the threshold.",
+      "prompt_file": "prompts/bicycle__r2va_1img__15s.txt",
+      "images": [
+        "refs/bicycle/ref01.png"
+      ]
+    },
+    "bicycle__r2va_5img__5s": {
+      "cell_id": "bicycle__r2va_5img__5s",
+      "scene": "bicycle",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 3070,
+      "prompt_sha256": "892207375da1105e72a6da4b0a1ef605131c8d3844490253edecc6b8deed8296",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps.",
+      "prompt_file": "prompts/bicycle__r2va_5img__5s.txt",
+      "images": [
+        "refs/bicycle/ref01.png",
+        "refs/bicycle/ref02.png",
+        "refs/bicycle/ref03.png",
+        "refs/bicycle/ref04.png",
+        "refs/bicycle/ref05.png"
+      ]
+    },
+    "bicycle__r2va_5img__10s": {
+      "cell_id": "bicycle__r2va_5img__10s",
+      "scene": "bicycle",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 3452,
+      "prompt_sha256": "db650417ee287ac2a6e3118da8fb1165d2103b7ee8c5a851c65e0c35338ced09",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        },
+        {
+          "shot": "[Shot 4]",
+          "speaker": "S1",
+          "text": "门口有个坎。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "我看着后轮。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。门口有个坎。我看着后轮。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick.",
+      "prompt_file": "prompts/bicycle__r2va_5img__10s.txt",
+      "images": [
+        "refs/bicycle/ref01.png",
+        "refs/bicycle/ref02.png",
+        "refs/bicycle/ref03.png",
+        "refs/bicycle/ref04.png",
+        "refs/bicycle/ref05.png"
+      ]
+    },
+    "bicycle__r2va_5img__15s": {
+      "cell_id": "bicycle__r2va_5img__15s",
+      "scene": "bicycle",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 3935,
+      "prompt_sha256": "99ad02813281a95548380223b962d4d8e053deabb4eb3e6b8e19cc0fc6663156",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "[Shot 1]",
+          "speaker": "S1",
+          "text": "推出去试试？"
+        },
+        {
+          "shot": "[Shot 2]",
+          "speaker": "S2",
+          "text": "好，我扶后座。"
+        },
+        {
+          "shot": "[Shot 4]",
+          "speaker": "S1",
+          "text": "门口有个坎。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "我看着后轮。"
+        },
+        {
+          "shot": "[Shot 5]",
+          "speaker": "S1",
+          "text": "现在可以走了。"
+        },
+        {
+          "shot": "[Shot 5]",
+          "speaker": "S2",
+          "text": "慢一点。"
+        }
+      ],
+      "target_dialogue_text": "推出去试试？好，我扶后座。门口有个坎。我看着后轮。现在可以走了。慢一点。",
+      "soundscape": "Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick. The latch clicks and the tires bump once over the threshold.",
+      "prompt_file": "prompts/bicycle__r2va_5img__15s.txt",
+      "images": [
+        "refs/bicycle/ref01.png",
+        "refs/bicycle/ref02.png",
+        "refs/bicycle/ref03.png",
+        "refs/bicycle/ref04.png",
+        "refs/bicycle/ref05.png"
+      ]
+    },
+    "dance__t2va__5s": {
+      "cell_id": "dance__t2va__5s",
+      "scene": "dance",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 3182,
+      "prompt_sha256": "bec1fc0a96f466138206a5ee8337d352e910af4a0a0cb4d273d0ad3e63a6894d",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__t2va__5s.txt",
+      "images": []
+    },
+    "dance__t2va__10s": {
+      "cell_id": "dance__t2va__10s",
+      "scene": "dance",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 4168,
+      "prompt_sha256": "cd0109c55bf574a790da4a58e5aa79cba802fcff5fd8400abfdb7485bed5526d",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "先向左一步。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，再转过来。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。先向左一步。好，再转过来。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__t2va__10s.txt",
+      "images": []
+    },
+    "dance__t2va__15s": {
+      "cell_id": "dance__t2va__15s",
+      "scene": "dance",
+      "task": "t2va",
+      "task_raw": "t2va",
+      "num_refs": 0,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 5826,
+      "prompt_sha256": "856a4c4e740c5d678660be8cd9e3f854aece1ac70a49cb0cf00bb88bd9860408",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "先向左一步。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，再转过来。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "最后停在这里。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "这次跟上了。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。先向左一步。好，再转过来。最后停在这里。这次跟上了。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__t2va__15s.txt",
+      "images": []
+    },
+    "dance__i2va__5s": {
+      "cell_id": "dance__i2va__5s",
+      "scene": "dance",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 3403,
+      "prompt_sha256": "ef85ec9c9724d6fbedb4060ce76ca413b47deebfab1ea67010b4cbf450773091",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__i2va__5s.txt",
+      "images": [
+        "refs/dance/ref01.png"
+      ]
+    },
+    "dance__i2va__10s": {
+      "cell_id": "dance__i2va__10s",
+      "scene": "dance",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 4389,
+      "prompt_sha256": "a577e8bb6303273f0c63ed61f377e23ff6eedbeee4a012536db09f1dec041134",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "先向左一步。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，再转过来。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。先向左一步。好，再转过来。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__i2va__10s.txt",
+      "images": [
+        "refs/dance/ref01.png"
+      ]
+    },
+    "dance__i2va__15s": {
+      "cell_id": "dance__i2va__15s",
+      "scene": "dance",
+      "task": "i2va",
+      "task_raw": "i2va",
+      "num_refs": 1,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 6047,
+      "prompt_sha256": "8099dad8e1d893a84c4cb9fc0ed18bd6e258830a0caef812769b2b78a4353f21",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "先向左一步。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，再转过来。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "最后停在这里。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "这次跟上了。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。先向左一步。好，再转过来。最后停在这里。这次跟上了。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__i2va__15s.txt",
+      "images": [
+        "refs/dance/ref01.png"
+      ]
+    },
+    "dance__r2va_1img__5s": {
+      "cell_id": "dance__r2va_1img__5s",
+      "scene": "dance",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 4523,
+      "prompt_sha256": "63240215e46f1938cea45642d16fe21eccde41b3c03901be7696c19f2071c03d",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__r2va_1img__5s.txt",
+      "images": [
+        "refs/dance/ref01.png"
+      ]
+    },
+    "dance__r2va_1img__10s": {
+      "cell_id": "dance__r2va_1img__10s",
+      "scene": "dance",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 5140,
+      "prompt_sha256": "2db6325dbc0c18f55b91372395ea4057bb8974cb60d2f44fd8e12ee19d73b03e",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "先向左一步。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，再转过来。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。先向左一步。好，再转过来。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__r2va_1img__10s.txt",
+      "images": [
+        "refs/dance/ref01.png"
+      ]
+    },
+    "dance__r2va_1img__15s": {
+      "cell_id": "dance__r2va_1img__15s",
+      "scene": "dance",
+      "task": "r2va_1img",
+      "task_raw": "ref2va",
+      "num_refs": 1,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 6346,
+      "prompt_sha256": "31b000be8b263a83d104b1908db6cf77d236c5a323b20aeacbd504ad94a0ad11",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "先向左一步。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，再转过来。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "最后停在这里。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "这次跟上了。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。先向左一步。好，再转过来。最后停在这里。这次跟上了。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__r2va_1img__15s.txt",
+      "images": [
+        "refs/dance/ref01.png"
+      ]
+    },
+    "dance__r2va_5img__5s": {
+      "cell_id": "dance__r2va_5img__5s",
+      "scene": "dance",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 5,
+      "frames": 124,
+      "prompt_len": 4970,
+      "prompt_sha256": "8eb8ad33308fa4f4afe435bf14ac8d4ba5047ff9eb6b0cf9ebe500ca15be420c",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__r2va_5img__5s.txt",
+      "images": [
+        "refs/dance/ref01.png",
+        "refs/dance/ref02.png",
+        "refs/dance/ref03.png",
+        "refs/dance/ref04.png",
+        "refs/dance/ref05.png"
+      ]
+    },
+    "dance__r2va_5img__10s": {
+      "cell_id": "dance__r2va_5img__10s",
+      "scene": "dance",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 10,
+      "frames": 243,
+      "prompt_len": 5577,
+      "prompt_sha256": "d605f51d415fa69d72ee1b8bc8daeb88bd0be5f3c9b8d84328323214cedc0c11",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "先向左一步。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，再转过来。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。先向左一步。好，再转过来。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__r2va_5img__10s.txt",
+      "images": [
+        "refs/dance/ref01.png",
+        "refs/dance/ref02.png",
+        "refs/dance/ref03.png",
+        "refs/dance/ref04.png",
+        "refs/dance/ref05.png"
+      ]
+    },
+    "dance__r2va_5img__15s": {
+      "cell_id": "dance__r2va_5img__15s",
+      "scene": "dance",
+      "task": "r2va_5img",
+      "task_raw": "ref2va",
+      "num_refs": 5,
+      "seconds": 15,
+      "frames": 362,
+      "prompt_len": 6783,
+      "prompt_sha256": "eae540d783b4659ba3955090a5db38a491177036bb4df55f2b1c69ade6614de0",
+      "expected_cuts": [
+        "00:01.800",
+        "00:03.500",
+        "00:05.500",
+        "00:10.200",
+        "00:12.600"
+      ],
+      "target_dialogues": [
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "再来一次？"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，这次跟着你。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "先向左一步。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "好，再转过来。"
+        },
+        {
+          "shot": "",
+          "speaker": "S1",
+          "text": "最后停在这里。"
+        },
+        {
+          "shot": "",
+          "speaker": "S2",
+          "text": "这次跟上了。"
+        }
+      ],
+      "target_dialogue_text": "再来一次？好，这次跟着你。先向左一步。好，再转过来。最后停在这里。这次跟上了。",
+      "soundscape": "Quiet studio room tone sits beneath soft sneaker squeaks, foot taps and cotton fabric movement. A faint breath follows the turn, and the room retains a modest natural reverberation without recorded music.",
+      "prompt_file": "prompts/dance__r2va_5img__15s.txt",
+      "images": [
+        "refs/dance/ref01.png",
+        "refs/dance/ref02.png",
+        "refs/dance/ref03.png",
+        "refs/dance/ref04.png",
+        "refs/dance/ref05.png"
+      ]
+    }
+  },
+  "ref_hashes": {
+    "bicycle": {
+      "ref01.png": "00c667d6ef5d54a6c02a4ae07ba571ca6bf8baf73b2103981df41947484ae008",
+      "ref02.png": "203cb9184374bb7417c8db986c09c9a01084b1e99fa3aac51a4c4da908e59445",
+      "ref03.png": "59a36459118605d60224031f80af2ffbaa276ff686f0e004cbfcecb82d7b6cec",
+      "ref04.png": "821291ef22fc7a537d4f45680003cf3d74fbe9ca3a0b04ebe9bae7d1cf9f7b51",
+      "ref05.png": "391777405f21d591d3fd659d4f0e1e4dbaebcbf07d4caa3bffcc367bf41e1270"
+    },
+    "dance": {
+      "ref01.png": "89bfe10ff16226b142ef1dd88dd5fe0a66e3f06bb78a98838680e7d4fae21426",
+      "ref02.png": "de747d74cedffa9ac0f4aa221322d0af8e564d6550212f6561f9d65f16140c5b",
+      "ref03.png": "f4673ae374641d1e931778980bcbc72e4d12d22fe9392b418ae8322ddb54d05d",
+      "ref04.png": "b051a42805d6b161bfefede4be07e247307477f9b5def5bc72b4dcb05e0e6926",
+      "ref05.png": "d516b4d5e3d729f864d56d6471cccfa777d62de9fe11105a1a50f2ac51e6bd8c"
+    },
+    "rain": {
+      "ref01.png": "46fac6694ac6db256e3653ab2d9dfb19ce8617c90b96337b687037bb50243e0c",
+      "ref02.png": "ebdbfe14dadd9419cffcec75d60159bd61df7e1327f17861c5e2e545209d6b08",
+      "ref03.png": "962774e2e96dd0f94832daf8cae44308bd9f960b6244366ae0765811e561a2b7",
+      "ref04.png": "40d789c9e6c61851fc638a33b98681c265a2b0cf79cc3ac5c83ed27e7b126807",
+      "ref05.png": "8af02db3e40cc8846d76fb7a63ca4b1fb4cd3e9f3a54619f1e26db280926c416"
+    }
+  }
+}

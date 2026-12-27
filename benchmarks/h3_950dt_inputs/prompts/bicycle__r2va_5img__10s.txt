@@ -1,0 +1,34 @@
+subject_definitions:
+<Subject 1> is the black-bob woman in the rust-orange overshirt in <Picture 1>. Preserve her face, hair and clothes.
+<Subject 2> is the short-haired man in the navy jacket in <Picture 1>. Preserve his face, hair and clothes.
+<Subject 3> is the daylight bicycle workshop and the single teal bicycle seen in <Picture 1>.
+<Picture 1> is the opening two-shot, used for opening composition, clothing and workshop layout.
+<Picture 2> is the woman's over-the-shoulder close-up, used for the woman's face and orange overshirt.
+<Picture 3> is the man's reverse close-up, used for the man's face and navy jacket.
+<Picture 4> is the wide view of both coworkers rising from their stools, used for body positions and clear foot placement while rising.
+<Picture 5> is the side view of both coworkers walking the teal bicycle, used for bicycle handling and the side-view camera angle.
+
+summary:
+[reference generation] A 10-second scene in which two coworkers talk and stand, retaining their identities and the workshop across cuts.
+
+retention_analysis:
+<Subject 1> (all shots): fully_preserved - keep the same face, hair and orange wardrobe.
+<Subject 2> (all shots): fully_preserved - keep the same face, hair and navy wardrobe.
+<Subject 3> (all shots): fully_preserved - keep the same workshop and teal bicycle.
+<Picture 1>: partially_preserved - use opening composition, clothing and workshop layout for continuity wherever it applies to the target action.
+<Picture 2>: partially_preserved - use the woman's face and orange overshirt for continuity wherever it applies to the target action.
+<Picture 3>: partially_preserved - use the man's face and navy jacket for continuity wherever it applies to the target action.
+<Picture 4>: partially_preserved - use body positions and clear foot placement while rising for continuity wherever it applies to the target action.
+<Picture 5>: partially_preserved - use bicycle handling and the side-view camera angle for continuity wherever it applies to the target action.
+
+detailed_description:
+[Shot 1] Start in the same workshop as <Picture 1>, with <Subject 1> seated left and <Subject 2> seated right. Keep the same faces and clothes. <Subject 1>, the woman, looks at the man and asks in clear Mandarin (S1): <d>[Chinese] 推出去试试？</d> <Subject 2>, the man, listens without speaking.
+[Shot 2] At 00:01.800, hard cut to a medium close-up of the man over the woman's shoulder. He nods and replies in a lower Mandarin voice (S2): <d>[Chinese] 好，我扶后座。</d> Only his lips move as he speaks.
+[Shot 3] At 00:03.500, hard cut to a wide two-shot. <Subject 1>, the woman, plants both feet and pushes off her stool. <Subject 2>, the man, follows, leaning forward before straightening. The two stools scrape softly as their weight shifts. <Subject 1>, the woman, takes the handlebar and the man steadies the saddle.
+[Shot 4] At 00:05.500, cut to a lateral tracking shot as both take several steps left toward the frosted-glass door. The teal bicycle rolls beside them on the concrete. <Subject 1>, the woman, (S1) says: <d>[Chinese] 门口有个坎。</d> <Subject 2>, the man, (S2) answers after she finishes: <d>[Chinese] 我看着后轮。</d> Both slow beside the door. Hold the final action naturally through 10.00 seconds.
+
+overall_soundscape:
+Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps. Add rolling tires and a faint freewheel tick.
+
+non_diegetic_music:
+N/A

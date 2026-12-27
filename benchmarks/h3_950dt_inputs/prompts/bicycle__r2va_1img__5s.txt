@@ -1,0 +1,25 @@
+subject_definitions:
+<Subject 1> is the black-bob woman in the rust-orange overshirt in <Picture 1>. Preserve her face, hair and clothes.
+<Subject 2> is the short-haired man in the navy jacket in <Picture 1>. Preserve his face, hair and clothes.
+<Subject 3> is the daylight bicycle workshop and the single teal bicycle seen in <Picture 1>.
+<Picture 1> is the opening two-shot, used for opening composition, clothing and workshop layout.
+
+summary:
+[reference generation] A 5-second scene in which two coworkers talk and stand, retaining their identities and the workshop across cuts.
+
+retention_analysis:
+<Subject 1> (all shots): fully_preserved - keep the same face, hair and orange wardrobe.
+<Subject 2> (all shots): fully_preserved - keep the same face, hair and navy wardrobe.
+<Subject 3> (all shots): fully_preserved - keep the same workshop and teal bicycle.
+<Picture 1>: partially_preserved - use opening composition, clothing and workshop layout for continuity wherever it applies to the target action.
+
+detailed_description:
+[Shot 1] Start in the same workshop as <Picture 1>, with <Subject 1> seated left and <Subject 2> seated right. Keep the same faces and clothes. <Subject 1>, the woman, looks at the man and asks in clear Mandarin (S1): <d>[Chinese] 推出去试试？</d> <Subject 2>, the man, listens without speaking.
+[Shot 2] At 00:01.800, hard cut to a medium close-up of the man over the woman's shoulder. He nods and replies in a lower Mandarin voice (S2): <d>[Chinese] 好，我扶后座。</d> Only his lips move as he speaks.
+[Shot 3] At 00:03.500, hard cut to a wide two-shot. <Subject 1>, the woman, plants both feet and pushes off her stool. <Subject 2>, the man, follows, leaning forward before straightening. The two stools scrape softly as their weight shifts. <Subject 1>, the woman, takes the handlebar and the man steadies the saddle. Hold the final action naturally through 5.00 seconds.
+
+overall_soundscape:
+Low workshop room tone, a soft stool scrape and close shoe scuffs. Dialogue is clear, dry, distinct and never overlaps.
+
+non_diegetic_music:
+N/A

@@ -92,3 +92,26 @@ XGEN_OMNI_BUILD_BUNDLE="$BUNDLE" python -m pip wheel --no-deps --no-build-isolat
 Omit `XGEN_OMNI_BUILD_BUNDLE` for a Python-only wheel and point `XGEN_OMNI_BUNDLE` to that directory at runtime for performance mode. A missing performance bundle raises an installation error. Build from a clean source directory to avoid stale artifacts. The wheel includes the shared Python operators and does not require importing xGen's standalone service.
 
 Run the discovery tests from the repository root with `PYTHONPATH=x_vllm_omni python -m pytest -q x_vllm_omni/tests`.
+
+## Ascend 950 DT (V0.7.4)
+
+On **8 × Ascend 950 DT (96 GiB/card)** with unmodified `vllm-omni` (`v0.35.0rc2+`, PyTorch 2.13, CANN 9.3.0.P253), the plugin exposes three profiles that require **zero changes to vLLM-Omni** and **no 910B3 VcLaser vendor OPP**:
+
+| Profile (`XGEN_OMNI_PROFILE`) | Preset Alias | Omni Quant Flag | DiT & Attention Backend |
+| --- | --- | --- | --- |
+| `950_s0_base` (`950_bf16`) | `S0_base` | *(none — BF16)* | Keeps Omni BF16 DiT calculation precision + xGen 950DT lossless Triton Mod V2 / Cross-Block / QK-RoPE / `npu_swiglu` + M1 bit-exact BF16 Ascend C FA + 50-layer BF16 residency + paired batched VAE |
+| `950_step1` (`950_step1_adaln_int8`) | `Step1_adaln_int8` | `--diffusion-quantization-config '{"transformer":{"method":"int8"}}'` | INT8 GEMM (FRACTAL_NZ prepacked) + 950DT fused Residual/RMSNorm/AdaLN/Dynamic-INT8-Quant + QK-RoPE + single-collective SP8 + Ascend C HiF8 M4.3 FA + Omni native W8A8 `final_layer.adaln_proj` |
+| `950_step5a3` (`950_step5a3_adaln_int8`) | `Step5a3_adaln_int8` | `--diffusion-quantization-config '{"transformer":{"method":"int8"}}'` | `950_step1` + Ascend C HiF8 M4.3 Block-Sparse Attention (`sp=0.70`, dense steps `0..1` and `16..19`, `prefix_extra=1024`, `mask_reuse=2`) |
+
+Build the three Ascend 950 DT Ascend C attention extensions once, install the plugin, and launch with [omni_950_xgen.sh](../tools/h3_sp8/omni_950_xgen.sh) (see [950 DT V0.7.4 Handoff](../docs/H3-NPU-950DT-V074-HANDOFF.md)):
+
+```bash
+bash tools/build_h3_950dt_ops.sh --soc Ascend950DT_9582 --out ./build/h3-950dt-ops
+XGEN_OMNI_950_BUILD_BUNDLE=./build/h3-950dt-ops python -m pip wheel --no-deps --no-build-isolation -w dist ./x_vllm_omni
+python -m pip install --no-deps ./dist/xgen_vllm_omni-*.whl
+XGEN_OMNI_ENABLE=1 XGEN_OMNI_PROFILE=950_step1 python x_vllm_omni/tests/check_install.py
+
+# Important on 8 x Ascend 950 DT: never export HCCL_NPU_SOCKET_PORT_RANGE=auto
+export H3_OMNI_MODEL=/path/to/MiniMax-H3
+bash tools/h3_sp8/omni_950_xgen.sh Step1_adaln_int8 ref2va
+```

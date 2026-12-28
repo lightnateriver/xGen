@@ -9,6 +9,7 @@
 | 需要做什么 | 文档 |
 |---|---|
 | **8 × Ascend 950 DT 部署、三档预设、Omni 插件与 Agent 交接（V0.7.4）** | [950 DT V0.7.4 交接指南](H3-NPU-950DT-V074-HANDOFF.md) · [基准原始 JSON](benchmarks/h3-v074-950dt-perf-and-qc.json) |
+| **8 × Ascend 950 DT · MAGI-2 Preview 独立支持（`v0.7.4-magi2`）** | [部署与四档预设指南](MAGI2-NPU-950DT.md) · [基准原始 JSON](benchmarks/magi2-v074-950dt-perf-and-qc.json) |
 | **MiniMax-H3 量化精度 + 色彩影调 + Gemini 多模态质检** | [精度质检工具包（`tools/h3_qc`）](../tools/h3_qc/README.md) · [标准扩写用例集](../benchmarks/h3_950dt_inputs/manifest_v2.json) |
 | 理解分层职责、组件归属和开发检查 | [架构](ARCHITECTURE.md) |
 | 配置环境、下载模型、准备 AdaLN 和 Refiner | [模型与资产](H3-MODELS.md) |

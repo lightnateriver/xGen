@@ -2,7 +2,7 @@
 
 xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令行、HTTP 和集成适配。MiniMax-H3 支持文字、首尾帧及图片/视频/音频参考生成；H3-Image 提供独立的图像生成与编辑。
 
-[V0.7.4 · 950 DT 八卡](#h3-950dt) · [950 DT Agent 交接](docs/H3-NPU-950DT-V074-HANDOFF.md) · [精度质检工具包](tools/h3_qc/README.md) · [V0.7.3 · 910B3 八卡](#h3-results) · [H3-Image 单卡](#h3-image-sp1) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
+[V0.7.4 · 950 DT 八卡](#h3-950dt) · [MAGI-2 Preview · 950 DT](docs/MAGI2-NPU-950DT.md) · [950 DT Agent 交接](docs/H3-NPU-950DT-V074-HANDOFF.md) · [精度质检工具包](tools/h3_qc/README.md) · [V0.7.3 · 910B3 八卡](#h3-results) · [H3-Image 单卡](#h3-image-sp1) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
 
 **首次在 8 × Ascend 950 DT 上部署（V0.7.4）**　[编译 950 DT 融合算子与三档启动](docs/H3-NPU-950DT-V074-HANDOFF.md) → [标准扩写测试用例集（已随仓库发布）](benchmarks/h3_950dt_inputs/manifest_v2.json) → [量化与多模态精度质检](tools/h3_qc/README.md)。
 **首次在 8 × 910B3 上部署（V0.7.3）**　[离线安装 VC 和八个融合库](docs/H3-VC-INSTALL.md) → [制表与启动](#h3-standalone) → [五图性能配置与验收](docs/H3-NPU-BEST-CONFIG.md)。标准输入单独交付，仓库只提供哈希。
@@ -317,6 +317,7 @@ python tools/collect_env.py
 | 用途 | 入口与配置 |
 |---|---|
 | **八卡 Ascend 950 DT Base 视频（V0.7.4）** | [950 DT 交接指南](docs/H3-NPU-950DT-V074-HANDOFF.md) · [独立脚本](example/diffusers/scripts/infer_minimax_h3_npu_950.sh) · [Omni 插件脚本](tools/h3_sp8/omni_950_xgen.sh) · [精度质检](tools/h3_qc/README.md) |
+| **八卡 Ascend 950 DT · MAGI-2 Preview（独立入口，零侵入）** | [部署与四档预设](docs/MAGI2-NPU-950DT.md) · [8 卡脚本](example/diffusers/scripts/A5/infer_magi2_950dt_8card_cfg2sp4.sh) · [基准 JSON](docs/benchmarks/magi2-v074-950dt-perf-and-qc.json) |
 | 八卡 CUDA Base 视频 | [Sage-FP8 全并行、tiles、BF16 AdaLN 表](docs/H3-CUDA.md) |
 | 八卡 910B3 Ref2VA 性能复现 | [离线安装](docs/H3-VC-INSTALL.md) · [最佳配置与验收](docs/H3-NPU-BEST-CONFIG.md) · [独立 xGen 与 Omni 对照](docs/H3-NPU-V073-HANDOFF.md) |
 | 其他 NPU Base 视频 | [VC、Ascend 融合、INT8、组件默认并行、tiles](docs/H3-NPU-DEFAULT.md) |

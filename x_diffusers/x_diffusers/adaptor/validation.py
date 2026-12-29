@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 import fnmatch
 import json
 import subprocess
-from x_diffusers.adaptor.config import (H3_REFERENCE_IMAGE_EXTS, H3_REFERENCE_VIDEO_EXTS, H3_REFERENCE_AUDIO_EXTS, H3_REFERENCE_LIMITS, H3_REFERENCE_MAX_FILES, H3_REFERENCE_MIN_SECONDS, H3_REFERENCE_MAX_SECONDS)
+from x_diffusers.adaptor.config import (H3_REFERENCE_IMAGE_EXTS, H3_REFERENCE_VIDEO_EXTS, H3_REFERENCE_AUDIO_EXTS, H3_REFERENCE_LIMITS, H3_REFERENCE_MAX_FILES, H3_REFERENCE_MIN_SECONDS, H3_REFERENCE_MAX_SECONDS, H3_REFERENCE_IMAGE_MAX_EDGE, H3_REFERENCE_IMAGE_MAX_PIXELS)
 from x_diffusers.adaptor.config import H3_REFERENCE_IMAGE_RESIZE_DEFAULT
 from x_diffusers.framework.h3_config import REFERENCE_RESIZE_MODES
 
@@ -1176,8 +1176,10 @@ def validate_h3_refiner_inputs(args):
 
     for path in paths:
         with Image.open(path) as image:
-            if min(image.size) < 1 or image.width * image.height > 4096 * 4096:
-                raise ValueError("Reference images must contain 1..4096*4096 pixels")
+            if min(image.size) < 1 or image.width * image.height > H3_REFERENCE_IMAGE_MAX_PIXELS:
+                raise ValueError(
+                    f"Reference images must contain 1..{H3_REFERENCE_IMAGE_MAX_EDGE}*{H3_REFERENCE_IMAGE_MAX_EDGE} pixels"
+                )
             image.verify()
 
 
@@ -1840,8 +1842,10 @@ def validate_h3_references(paths):
             from PIL import Image
 
             with Image.open(path) as image:
-                if min(image.size) < 1 or image.width * image.height > 4096 * 4096:
-                    raise ValueError("Reference images must contain 1..4096*4096 pixels")
+                if min(image.size) < 1 or image.width * image.height > H3_REFERENCE_IMAGE_MAX_PIXELS:
+                    raise ValueError(
+                        f"Reference images must contain 1..{H3_REFERENCE_IMAGE_MAX_EDGE}*{H3_REFERENCE_IMAGE_MAX_EDGE} pixels"
+                    )
                 image.verify()
             continue
         seconds, audio = probe_h3_reference_clip(path, kind)

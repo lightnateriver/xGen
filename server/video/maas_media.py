@@ -20,7 +20,7 @@ from maas_fl2va import InvalidInput
 
 MIB = 1024 * 1024
 BYTE_LIMITS = {'image': 30*MIB, 'video': 50*MIB, 'audio': 15*MIB}
-PIXEL_LIMITS = {'frame': 4096*2048, 'reference': 4096*4096}
+PIXEL_LIMITS = {'frame': 4096*2048, 'reference': 5760*5760}
 IMAGE_FORMATS = {'JPEG', 'PNG', 'WEBP', 'HEIF', 'HEIC'}
 
 

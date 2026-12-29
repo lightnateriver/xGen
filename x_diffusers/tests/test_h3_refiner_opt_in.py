@@ -385,6 +385,22 @@ class ContractTests(unittest.TestCase):
                 durations[videos[0]] = 15
                 self.assertEqual(check([videos[0]]), "video")
 
+                class _FakeImage:
+                    def __init__(self, w, h):
+                        self.width, self.height, self.size = w, h, (w, h)
+                    def __enter__(self): return self
+                    def __exit__(self, *a): return False
+                    def verify(self): pass
+
+                # Official MiniMax H3 max edge is 5760 -> 5746x3874 (22.26 MP) passes, >5760*5760 rejected
+                with patch.object(Image, "open", return_value=_FakeImage(5746, 3874)):
+                    self.assertEqual(check([images[0]]), "video")
+                with patch.object(Image, "open", return_value=_FakeImage(5760, 5760)):
+                    self.assertEqual(check([images[0]]), "video")
+                with patch.object(Image, "open", return_value=_FakeImage(5761, 5760)):
+                    with self.assertRaisesRegex(ValueError, "5760\\*5760"):
+                        check([images[0]])
+
                 pipe = SimpleNamespace(transformer=SimpleNamespace(
                     _adaln_cache=SimpleNamespace(_conditioning_type="video"),
                 ))

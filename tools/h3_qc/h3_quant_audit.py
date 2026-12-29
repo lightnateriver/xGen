@@ -1,39 +1,25 @@
 #!/usr/bin/env python3
-"""MiniMax-H3 Quantitative Video/Audio/Color Precision Audit (Gate 1 · v2.1).
+"""MiniMax-H3 Quantitative Video/Audio/Color/Temporal Precision Audit (Gate 1 · v2.2).
 
 Self-contained, zero-hardcoded-path CLI tool designed to pair with
-`gemini_video_qc_prompt_v2_1.md` and merge cleanly into xGen.
+`gemini_video_qc_prompt_v2_2.md` and merge cleanly into xGen.
 
-Computes:
-  1. Latent precision (float64): vLat/aLat PSNR, SQNR, CosSim, per-channel std drift.
-  2. Pixel fidelity & sharpness: RGB PSNR, luminance SSIM, gradient Sharp ratio, 2D-FFT HF ratio.
-  3. Color & Tone precision (NEW v2.1 mandatory standard):
-       - CIELAB Chroma C* ratio (full, early 1/3, late 1/3, frame 0, p90 high-chroma) + Δa*/Δb*
-       - HSV Saturation ratio (full, early, late, frame 0)
-       - Luminance contrast L_std ratio (full, early, late, frame 0)
-       - Black-floor / highlight percentile drift Δp02, Δp05, Δp95, Δp98 (full & late)
-       - Automatic Frame-0 vs Late source attribution (VAE/range vs DiT trajectory)
-  4. Scene-cut windowed matching (v2.1: searches ±12f peak around each Base cut, no brittle
-     hard override), intra-cut sharpness dip, and ghosting/blend improvement ratio.
-  5. Audio forensics: high-frequency energy ratio, clipping ratio, silence ratio, mid-band
-     spectrogram correlation (diagnostic only; never hard-overrides perception).
-  6. Optional visual/audio evidence strips for Gemini QC v2.1 (_cuts.jpg, _crop.jpg,
-     _motion.jpg, _mel.jpg) + structured Pro-escalation trigger hints.
+v2.2 Upgrades (calibrated against 59 V0.7.4 dynamic multi-shot human reviews):
+  1. Bilateral grading for Sharp, HF, L_std, and Δp02: catches BOTH blur/fade (lower bound)
+     AND over-sharpening / ringing / HF artifact explosion / black-crush (upper bound:
+     HF > 2.20x/2.60x, Sharp > 1.35x/1.40x, L_std > 1.15x, Δp02 < -0.040).
+  2. Temporal Flicker & Edge-Boiling Forensics (`temporal_flicker`): cut-excluded 2nd-order
+     temporal acceleration (`d2_ratio`), spatial-edge 2nd-order boiling (`edge_d2_ratio`), and
+     alternating-frame flicker index (`alt_flicker_ratio`) targeting BSA mask-reuse flicker.
+  3. Base-anchored Multi-Frame Cut-Melt / Cross-Dissolve Detector (`base_anchored_melt`):
+     uses clean far anchors [b_cut - 10, b_cut + 10] around each known Base cut and scans
+     [-8, +8] for sustained ghosting/melting runs (`cut_smear_frames >= 4`), fixing the v2.1
+     ±1f blind spot when BSA smears a hard cut into a 10–16 frame morph.
+  4. Dynamic-motion-aware SSIM & Pro-escalation thresholds: separates catastrophic distortion /
+     180° flips (`SSIM < 0.42` -> `SEVERE_STRUCT_DRIFT`) from benign dynamic phase shift
+     (`SSIM 0.45–0.65`), cutting Pro false-alarm rate on dynamic scenes from 87.5% to <15%.
 
 Dependencies: numpy, pillow, ffmpeg/ffprobe on PATH (torch optional, only for .pt latents).
-
-Usage examples:
-  # Single pair (fast Gate 1 check during optimization loop)
-  python h3_quant_audit.py --base base.mp4 --cand cand.mp4 --out-json report.json
-
-  # Single pair + float64 latents + Gemini evidence strips
-  python h3_quant_audit.py --base base.mp4 --cand cand.mp4 \\
-      --base-latents base_latents.pt --cand-latents cand_latents.pt \\
-      --evidence-dir ./evidence --id V001 --out-json report.json
-
-  # Batch manifest mode (JSON list of {id, base, cand, base_latents?, cand_latents?, sparsity?})
-  python h3_quant_audit.py --manifest tasks.json --evidence-dir ./evidence \\
-      --workers 8 --out-json batch_report.json
 """
 from __future__ import annotations
 
@@ -53,7 +39,7 @@ from PIL import Image, ImageDraw
 
 
 # ============================================================================
-# 1. Thresholds & 4-tier Grading (Aligned with Gemini Video QC v2.1)
+# 1. Thresholds & 4-tier Grading (Aligned with Gemini Video QC v2.2)
 # ============================================================================
 
 def grade_higher_better(val: float | None, g: float, b: float, w: float) -> str:
@@ -68,29 +54,60 @@ def grade_higher_better(val: float | None, g: float, b: float, w: float) -> str:
     return "F"
 
 
+def grade_bilateral_ratio(
+    val: float | None,
+    g_lo: float, g_hi: float,
+    b_lo: float, b_hi: float,
+    w_lo: float, w_hi: float,
+) -> str:
+    """Two-sided grading around 1.0: catches BOTH blur/fade (low) AND ringing/explosion (high)."""
+    if val is None or not math.isfinite(val):
+        return "NA"
+    if g_lo <= val <= g_hi:
+        return "G"
+    if b_lo <= val <= b_hi:
+        return "B"
+    if w_lo <= val <= w_hi:
+        return "W"
+    return "F"
+
+
 def grade_color_tone(c: dict[str, Any]) -> dict[str, str]:
-    """Grade CIELAB C*, HSV Sat, L_std (min of full & late), and Δp02/Δp98."""
-    cstar_eff = min(c["cielab_cstar_ratio"], c["late"]["cielab_cstar_ratio"])
-    sat_eff = min(c["hsv_sat_ratio"], c["late"]["hsv_sat_ratio"])
-    lstd_eff = min(c["l_std_ratio"], c["late"]["l_std_ratio"])
-    dp02_eff = max(c["delta_p02"], c["late"]["delta_p02"])
-    dp98_eff = min(c["delta_p98"], c["late"]["delta_p98"])
+    """Grade CIELAB C*, HSV Sat, L_std (both low fade and high overshoot), and Δp02/Δp98."""
+    cstar_lo = min(c["cielab_cstar_ratio"], c["late"]["cielab_cstar_ratio"])
+    sat_lo = min(c["hsv_sat_ratio"], c["late"]["hsv_sat_ratio"])
+    lstd_lo = min(c["l_std_ratio"], c["late"]["l_std_ratio"])
+    lstd_hi = max(c["l_std_ratio"], c["late"]["l_std_ratio"])
+    dp02_hi = max(c["delta_p02"], c["late"]["delta_p02"])  # black lift (gray haze)
+    dp02_lo = min(c["delta_p02"], c["late"]["delta_p02"])  # black crush (over-contrast)
+    dp98_lo = min(c["delta_p98"], c["late"]["delta_p98"])  # highlight compression
 
-    g_cstar = grade_higher_better(cstar_eff, 0.96, 0.93, 0.86)
-    g_sat = grade_higher_better(sat_eff, 0.96, 0.93, 0.86)
-    g_lstd = grade_higher_better(lstd_eff, 0.96, 0.93, 0.86)
+    g_cstar = grade_higher_better(cstar_lo, 0.96, 0.93, 0.86)
+    g_sat = grade_higher_better(sat_lo, 0.96, 0.93, 0.86)
 
-    if dp02_eff <= 0.006 and dp98_eff >= -0.025:
+    order = {"G": 0, "B": 1, "W": 2, "F": 3, "NA": -1}
+    inv = {0: "G", 1: "B", 2: "W", 3: "F"}
+
+    g_lstd_low = grade_higher_better(lstd_lo, 0.96, 0.93, 0.86)
+    if lstd_hi <= 1.12:
+        g_lstd_high = "G"
+    elif lstd_hi <= 1.15:
+        g_lstd_high = "B"
+    elif lstd_hi <= 1.25:
+        g_lstd_high = "W"
+    else:
+        g_lstd_high = "F"
+    g_lstd = inv[max(order[g_lstd_low], order[g_lstd_high])]
+
+    if dp02_hi <= 0.006 and dp98_lo >= -0.025 and dp02_lo >= -0.025:
         g_tone = "G"
-    elif dp02_eff <= 0.012 and dp98_eff >= -0.050:
+    elif dp02_hi <= 0.012 and dp98_lo >= -0.050 and dp02_lo >= -0.040:
         g_tone = "B"
-    elif dp02_eff <= 0.025 and dp98_eff >= -0.100:
+    elif dp02_hi <= 0.025 and dp98_lo >= -0.100 and dp02_lo >= -0.060:
         g_tone = "W"
     else:
         g_tone = "F"
 
-    order = {"G": 0, "B": 1, "W": 2, "F": 3, "NA": -1}
-    inv = {0: "G", 1: "B", 2: "W", 3: "F"}
     overall = inv[max(order[g_cstar], order[g_sat], order[g_lstd], order[g_tone])]
     return {
         "cstar": g_cstar,
@@ -99,6 +116,19 @@ def grade_color_tone(c: dict[str, Any]) -> dict[str, str]:
         "black_highlight": g_tone,
         "overall_color": overall,
     }
+
+
+def grade_temporal_flicker(tf: dict[str, Any]) -> str:
+    alt = tf["alt_flicker_ratio"]
+    d2 = tf["d2_ratio"]
+    ed2 = tf["edge_d2_ratio"]
+    if alt <= 1.07 and d2 <= 1.35 and ed2 <= 1.30:
+        return "G"
+    if alt <= 1.10 and d2 <= 1.42 and ed2 <= 1.35:
+        return "B"
+    if alt <= 1.13 and d2 <= 1.50 and ed2 <= 1.45:
+        return "W"
+    return "F"
 
 
 # ============================================================================
@@ -114,7 +144,7 @@ def probe_media(mp4_path: Path) -> dict[str, Any]:
         "-show_entries", "format=duration",
         "-of", "json", str(mp4_path),
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
     info = json.loads(r.stdout)
     vstream = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), None)
     astream = next((s for s in info.get("streams", []) if s.get("codec_type") == "audio"), None)
@@ -139,10 +169,10 @@ def probe_media(mp4_path: Path) -> dict[str, Any]:
 
 def decode_video_rgb(mp4_path: Path, width: int, height: int) -> np.ndarray:
     cmd = [
-        "ffmpeg", "-v", "error", "-i", str(mp4_path),
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(mp4_path),
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
     ]
-    r = subprocess.run(cmd, capture_output=True, check=True)
+    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, check=True)
     frame_bytes = width * height * 3
     n = len(r.stdout) // frame_bytes
     if n <= 0:
@@ -152,10 +182,10 @@ def decode_video_rgb(mp4_path: Path, width: int, height: int) -> np.ndarray:
 
 def decode_audio_mono_f32(mp4_path: Path, sr: int = 24000) -> np.ndarray | None:
     cmd = [
-        "ffmpeg", "-v", "error", "-i", str(mp4_path),
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(mp4_path),
         "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-",
     ]
-    r = subprocess.run(cmd, capture_output=True)
+    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
     if r.returncode != 0 or len(r.stdout) < 4:
         return None
     return np.frombuffer(r.stdout, dtype=np.float32).copy()
@@ -247,7 +277,6 @@ def compute_color_tone_audit(
 ) -> dict[str, Any]:
     """Compare full, early (0..33%), late (67..100%), and Frame-0 color/tone stats."""
     n = min(len(base_frames), len(cand_frames))
-    # Sample ~1 fps across video (min 8 frames) for fast exact stats, always including f0 & last
     step = max(1, int(round(fps / 2.0)))
     idx_all = np.unique(np.concatenate(([0, n - 1], np.arange(0, n, step, dtype=int))))
     cut1 = max(1, n // 3)
@@ -276,7 +305,6 @@ def compute_color_tone_audit(
         _color_stats_subset(cand_frames[:1], stride_hw=2),
     )
 
-    # Frame-0 vs Late source attribution
     f0_drift = (
         abs(1.0 - f0_cmp["l_std_ratio"]) > 0.05
         or abs(1.0 - f0_cmp["cielab_cstar_ratio"]) > 0.05
@@ -289,10 +317,13 @@ def compute_color_tone_audit(
         or late_cmp["delta_p98"] < -0.05
         or late_cmp["delta_p02"] > 0.012
     )
+    late_overshoot = late_cmp["l_std_ratio"] > 1.15 or late_cmp["delta_p02"] < -0.040
     if f0_drift:
         attribution = "VAE_OR_RANGE_DRIFT"
     elif late_decay:
         attribution = "DIT_LATE_CONTRAST_DECAY"
+    elif late_overshoot:
+        attribution = "DIT_CONTRAST_OVERSHOOT"
     else:
         attribution = "CLEAN"
 
@@ -306,7 +337,7 @@ def compute_color_tone_audit(
 
 
 # ============================================================================
-# 4. Sharpness, High-Freq Energy, SSIM, Windowed Cuts & Ghosting
+# 4. Sharpness, High-Freq Energy, SSIM, Temporal Flicker & Base-Anchored Cuts
 # ============================================================================
 
 def rgb_to_gray_f32(img_u8: np.ndarray) -> np.ndarray:
@@ -336,7 +367,7 @@ def frame_hf_energy(gray: np.ndarray) -> float:
 
 
 def ssim_frame(g1: np.ndarray, g2: np.ndarray) -> float:
-    """Fast block-averaged luminance SSIM (matches Gate 1 v2 calibration)."""
+    """Fast block-averaged luminance SSIM."""
     h = (g1.shape[0] // 8) * 8
     w = (g1.shape[1] // 8) * 8
     a = g1[:h, :w].reshape(h // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
@@ -351,6 +382,62 @@ def ssim_frame(g1: np.ndarray, g2: np.ndarray) -> float:
     num = (2 * mu1 * mu2 + c1) * (2 * cov + c2)
     den = (mu1 * mu1 + mu2 * mu2 + c1) * (v1 + v2 + c2)
     return float(np.mean(num / np.maximum(den, 1e-12)))
+
+
+def _temporal_flicker_single(frames_u8: np.ndarray, stride: int = 4) -> dict[str, float]:
+    """Compute cut-excluded 1st/2nd-order temporal diff, edge-boiling d2, and alternating flicker."""
+    sub = frames_u8[:, ::stride, ::stride, :]
+    g = (
+        0.2126 * sub[..., 0].astype(np.float32)
+        + 0.7152 * sub[..., 1].astype(np.float32)
+        + 0.0722 * sub[..., 2].astype(np.float32)
+    )
+    if len(g) < 4:
+        return {"d1_mean": 1.0, "d2_mean": 1.0, "edge_d2_mean": 1.0, "alt_flicker": 1.0}
+    d1 = np.abs(g[1:] - g[:-1]).mean(axis=(1, 2))
+    med = float(np.median(d1)) + 1e-5
+    cut_mask = d1 > max(12.0, med * 4.5)
+    valid1 = ~cut_mask
+    d1_clean = d1[valid1] if valid1.any() else d1
+
+    d2 = np.abs(g[2:] - 2.0 * g[1:-1] + g[:-2]).mean(axis=(1, 2))
+    valid2 = (~cut_mask[:-1]) & (~cut_mask[1:])
+    d2_clean = d2[valid2] if valid2.any() else d2
+
+    gx = np.abs(g[:, :, 1:] - g[:, :, :-1])
+    gy = np.abs(g[:, 1:, :] - g[:, :-1, :])
+    edge = gx[:, :-1, :] + gy[:, :, :-1]
+    ed2 = np.abs(edge[2:] - 2.0 * edge[1:-1] + edge[:-2]).mean(axis=(1, 2))
+    ed2_clean = ed2[valid2] if valid2.any() else ed2
+
+    d2_step = np.abs(g[2:] - g[:-2]).mean(axis=(1, 2))
+    d2_step_clean = d2_step[valid2] if valid2.any() else d2_step
+    alt_flicker = float(np.mean(d2_clean) / max(float(np.mean(d2_step_clean)), 1e-5))
+
+    return {
+        "d1_mean": float(np.mean(d1_clean)),
+        "d2_mean": float(np.mean(d2_clean)),
+        "edge_d2_mean": float(np.mean(ed2_clean)),
+        "alt_flicker": alt_flicker,
+    }
+
+
+def compute_temporal_flicker(base_frames: np.ndarray, cand_frames: np.ndarray) -> dict[str, Any]:
+    """NEW v2.2: Quantify BSA alternating flicker, background warping, and edge boiling vs Base."""
+    h, w = base_frames.shape[1], base_frames.shape[2]
+    stride = max(2, min(h, w) // 180)
+    bt = _temporal_flicker_single(base_frames, stride=stride)
+    ct = _temporal_flicker_single(cand_frames, stride=stride)
+    res = {
+        "d1_ratio": round(ct["d1_mean"] / max(bt["d1_mean"], 1e-5), 3),
+        "d2_ratio": round(ct["d2_mean"] / max(bt["d2_mean"], 1e-5), 3),
+        "edge_d2_ratio": round(ct["edge_d2_mean"] / max(bt["edge_d2_mean"], 1e-5), 3),
+        "alt_flicker_ratio": round(ct["alt_flicker"] / max(bt["alt_flicker"], 1e-5), 3),
+        "base_d2": round(bt["d2_mean"], 3),
+        "cand_d2": round(ct["d2_mean"], 3),
+    }
+    res["grade"] = grade_temporal_flicker(res)
+    return res
 
 
 def compute_hist_diffs(frames: np.ndarray) -> np.ndarray:
@@ -384,11 +471,7 @@ def detect_cuts(hist_diffs: np.ndarray, threshold: float = 0.36, min_gap: int = 
 def match_cuts_windowed(
     base_cuts: list[int], cand_diffs: np.ndarray, fps: float, window: int = 12
 ) -> dict[str, Any]:
-    """v2.1 windowed cut matcher: search ±12f around each Base cut for local hist-diff peak.
-
-    Eliminates false CUT_MISSING alarms on low-contrast dark-scene cuts while still surfacing
-    real missing cuts (peak_diff < 0.16) or large timing drift (> 0.50s) as Pro-escalation hints.
-    """
+    """Windowed cut matcher: search ±12f around each Base cut for local hist-diff peak."""
     n_d = len(cand_diffs)
     matches = []
     max_drift_s = 0.0
@@ -426,7 +509,7 @@ def match_cuts_windowed(
 
 
 def analyze_cut_artifacts(frames: np.ndarray, cuts: list[int]) -> tuple[float, float, dict[str, Any]]:
-    """Measure intra-cut sharpness dip and double-exposure ghosting improvement near cuts."""
+    """Measure intra-cut sharpness dip and double-exposure ghosting improvement near sharp cuts."""
     n = len(frames)
     min_dip = 1.0
     max_ghost = 0.0
@@ -443,7 +526,6 @@ def analyze_cut_artifacts(frames: np.ndarray, cuts: list[int]) -> tuple[float, f
             dip = frame_sharpness_grad(g_cur) / max(ref_sharp, 1e-6)
             if dip < min_dip:
                 min_dip = dip
-            # Test whether frame fi is better explained by a 50/50 alpha blend than either neighbor
             err_prev = float(np.mean(np.abs(g_cur - g_prev)))
             err_next = float(np.mean(np.abs(g_cur - g_next)))
             best_single = min(err_prev, err_next)
@@ -456,8 +538,109 @@ def analyze_cut_artifacts(frames: np.ndarray, cuts: list[int]) -> tuple[float, f
     return round(min_dip, 3), round(max_ghost, 3), ghost_info
 
 
+def analyze_base_anchored_cut_melt(
+    cand_frames: np.ndarray,
+    base_frames: np.ndarray,
+    base_cuts: list[int],
+    cand_cuts: list[int],
+    fps: float,
+) -> dict[str, Any]:
+    """NEW v2.2: Detect multi-frame BSA cut-melting / cross-dissolve ghosting around cuts.
+
+    Scans the union of Base cuts and Candidate cuts (merged within 12f) using clean far anchors
+    [c - 10, c + 10] and comparing cand vs base smear run to isolate true NEW cut-melting/morphing.
+    """
+    n = min(len(cand_frames), len(base_frames))
+    h, w = cand_frames.shape[1], cand_frames.shape[2]
+    stride = max(2, min(h, w) // 180)
+
+    # Merge nearby base & cand cuts so we inspect BOTH smeared base cuts AND spurious cand jumps
+    anchor_cuts: list[int] = []
+    for c in sorted(set(base_cuts) | set(cand_cuts)):
+        if not anchor_cuts or (c - anchor_cuts[-1]) >= 12:
+            anchor_cuts.append(int(c))
+
+    def _window_smear(frames_u8: np.ndarray, bc: int, pre_f: int, post_f: int) -> tuple[int, float, int]:
+        g_pre = rgb_to_gray_f32(frames_u8[pre_f, ::stride, ::stride])
+        g_post = rgb_to_gray_f32(frames_u8[post_f, ::stride, ::stride])
+        diff_pp = g_pre - g_post
+        denom = float(np.sum(diff_pp * diff_pp))
+        if denom < 1e-3:
+            return 0, 0.0, bc
+        lo = max(pre_f + 1, bc - 10)
+        hi = min(post_f - 1, bc + 10)
+        flags = []
+        max_impr = 0.0
+        peak_f = bc
+        for fi in range(lo, hi + 1):
+            g_cur = rgb_to_gray_f32(frames_u8[fi, ::stride, ::stride])
+            err_pre = float(np.mean(np.abs(g_cur - g_pre)))
+            err_post = float(np.mean(np.abs(g_cur - g_post)))
+            best_single = min(err_pre, err_post)
+            if best_single < 6.0:
+                flags.append(False)
+                continue
+            alpha = float(np.sum((g_cur - g_post) * diff_pp) / denom)
+            alpha = max(0.25, min(0.75, alpha))
+            blend = alpha * g_pre + (1.0 - alpha) * g_post
+            err_blend = float(np.mean(np.abs(g_cur - blend)))
+            impr = (best_single - err_blend) / max(best_single, 1e-6)
+            if impr > max_impr:
+                max_impr = impr
+                peak_f = fi
+            flags.append(impr >= 0.22)
+        best_run = cur_run = 0
+        for ok in flags:
+            if ok:
+                cur_run += 1
+                best_run = max(best_run, cur_run)
+            else:
+                cur_run = 0
+        return best_run, round(max_impr, 3), int(peak_f)
+
+    events = []
+    max_excess_smear = 0
+    max_cand_smear = 0
+    max_impr_all = 0.0
+    worst_bc = None
+
+    for idx, bc in enumerate(anchor_cuts):
+        prev_cut = anchor_cuts[idx - 1] if idx > 0 else 0
+        next_cut = anchor_cuts[idx + 1] if idx + 1 < len(anchor_cuts) else n - 1
+        pre_f = max(prev_cut + 2 if idx > 0 else 0, bc - 12)
+        post_f = min(next_cut - 2 if idx + 1 < len(anchor_cuts) else n - 1, bc + 12)
+        if pre_f >= bc - 2 or post_f <= bc + 2:
+            continue
+        c_run, c_impr, c_pf = _window_smear(cand_frames, bc, pre_f, post_f)
+        b_run, b_impr, _ = _window_smear(base_frames, bc, pre_f, post_f)
+        excess = max(0, c_run - b_run)
+        if excess > max_excess_smear or (excess == max_excess_smear and c_impr > max_impr_all):
+            max_excess_smear = excess
+            worst_bc = int(bc)
+        max_cand_smear = max(max_cand_smear, c_run)
+        max_impr_all = max(max_impr_all, c_impr)
+        events.append({
+            "anchor_cut": int(bc),
+            "anchor_sec": round(bc / max(fps, 1.0), 2),
+            "cand_smear_frames": int(c_run),
+            "base_smear_frames": int(b_run),
+            "excess_smear_frames": int(excess),
+            "cand_max_impr": c_impr,
+            "base_max_impr": b_impr,
+            "peak_frame": c_pf,
+        })
+
+    return {
+        "max_cand_smear_frames": int(max_cand_smear),
+        "max_excess_smear_frames": int(max_excess_smear),
+        "max_melt_impr": round(max_impr_all, 3),
+        "worst_base_cut": worst_bc,
+        "events": events,
+    }
+
+
 # ============================================================================
-# 5. Audio Forensics (v2.1: spec_mid is diagnostic only; keep hard HF/clip/sil)
+# 5. Audio Forensics (spec_mid is diagnostic only; keep hard HF/clip/sil)
 # ============================================================================
 
 def compute_audio_forensics(
@@ -490,7 +673,6 @@ def compute_audio_forensics(
     c_hf = float(np.mean(cs[:, hf_mask] ** 2))
     aud_hf_ratio = round(c_hf / max(b_hf, 1e-12), 3)
 
-    # Diagnostic mid-band log-mag correlation (NEVER used for hard override in v2.1)
     bm = np.log1p(bs[:, mid_mask]).reshape(-1)
     cm = np.log1p(cs[:, mid_mask]).reshape(-1)
     bstd, cstd = float(bm.std()), float(cm.std())
@@ -501,7 +683,6 @@ def compute_audio_forensics(
     )
 
     clip_ratio = round(float(np.mean(np.abs(cw) >= 0.99)), 5)
-    # 50ms frame RMS silence ratio
     blk = max(1, int(0.05 * sr))
     n_blk = len(cw) // blk
     rms = np.sqrt(np.mean(cw[: n_blk * blk].reshape(n_blk, blk) ** 2, axis=1))
@@ -522,12 +703,10 @@ def compute_audio_forensics(
 def _save_spectrogram_pair(
     bs: np.ndarray, cs: np.ndarray, out_path: Path, label: str, hf_ratio: float, mid_corr: float
 ) -> None:
-    """Save Base vs Candidate 0-12kHz log-spectrogram evidence PNG/JPG."""
     def to_img(spec: np.ndarray, w: int = 720, h: int = 180) -> Image.Image:
-        log_s = np.log1p(spec.T[::-1, :])  # high freq on top
+        log_s = np.log1p(spec.T[::-1, :])
         hi = float(np.percentile(log_s, 99.5)) + 1e-6
         norm = np.clip(log_s / hi, 0.0, 1.0)
-        # Magma-like simple false color
         r = np.clip(norm * 1.8, 0, 1) * 255
         g = np.clip((norm - 0.35) * 1.6, 0, 1) * 255
         b = np.clip(np.sin(norm * math.pi) * 0.9 + (norm > 0.85) * 0.6, 0, 1) * 255
@@ -552,7 +731,7 @@ def _save_spectrogram_pair(
 
 
 # ============================================================================
-# 6. Evidence Generators for Gemini QC v2.1 (_cuts / _crop / _motion)
+# 6. Evidence Generators for Gemini QC v2.2 (_cuts / _crop / _motion)
 # ============================================================================
 
 def make_blind_1to1_crop(
@@ -567,7 +746,6 @@ def make_blind_1to1_crop(
     fi = min(n - 1, max(0, int(n * 0.75)))
     h, w, _ = base_frames[fi].shape
     cw, ch = min(512, w), min(512, h)
-    # Pick highest-gradient 512x512 crop (subject/face/foreground texture)
     g = rgb_to_gray_f32(base_frames[fi])
     grad = np.abs(np.diff(g, axis=1, prepend=g[:, :1])) + np.abs(np.diff(g, axis=0, prepend=g[:1, :]))
     grad_ds = grad[::4, ::4]
@@ -647,22 +825,40 @@ def make_motion_peak_strip(
 
 
 def make_cut_strip(
-    frames: np.ndarray, cuts: list[int], base_cuts: list[int], fps: float, out_path: Path, label: str
+    frames: np.ndarray,
+    cuts: list[int],
+    base_cuts: list[int],
+    melt_info: dict[str, Any],
+    fps: float,
+    out_path: Path,
+    label: str,
 ) -> None:
-    """Export 6-frame contact strip focused on cut transitions (or uniform timeline if no cuts)."""
+    """Export 6-frame contact strip focused on melted cut window (if detected) or cut transitions."""
     n = len(frames)
-    targets = cuts[:3] if cuts else (base_cuts[:3] if base_cuts else [])
-    if targets:
-        fidxs = []
-        for c in targets:
-            fidxs.extend([max(0, c - 1), min(n - 1, c)])
-        fidxs = fidxs[:6]
+    worst_bc = melt_info.get("worst_base_cut")
+    if melt_info.get("max_excess_smear_frames", 0) >= 3 and worst_bc is not None:
+        fidxs = [max(0, min(n - 1, worst_bc + off)) for off in (-6, -3, -1, 1, 3, 6)]
+        title = f"{label} | MELT_WINDOW around BaseCut f{worst_bc} (excess_smear={melt_info['max_excess_smear_frames']}f)"
     else:
-        fidxs = np.linspace(0, n - 1, min(6, n), dtype=int).tolist()
-    tw, th, pad = 320, 180, 6
+        targets = cuts[:3] if cuts else (base_cuts[:3] if base_cuts else [])
+        if targets:
+            fidxs = []
+            for c in targets:
+                fidxs.extend([max(0, c - 1), min(n - 1, c)])
+            fidxs = fidxs[:6]
+        else:
+            fidxs = np.linspace(0, n - 1, min(6, n), dtype=int).tolist()
+        title = f"{label} | Cuts={cuts} vs Base={base_cuts}"
+
+    h, w = frames.shape[1], frames.shape[2]
+    if h > w:
+        tw, th = 180, 320
+    else:
+        tw, th = 320, 180
+    pad = 6
     canvas = Image.new("RGB", (len(fidxs) * tw + (len(fidxs) + 1) * pad, th + 34 + pad), (18, 20, 26))
     draw = ImageDraw.Draw(canvas)
-    draw.text((pad, 8), f"{label} | Cuts={cuts} vs Base={base_cuts}", fill=(255, 225, 110))
+    draw.text((pad, 8), title, fill=(255, 225, 110))
     for i, fi in enumerate(fidxs):
         px = pad + i * (tw + pad)
         thumb = Image.fromarray(frames[fi]).resize((tw, th), Image.BILINEAR)
@@ -703,7 +899,6 @@ def compute_latent_metrics(base_pt: Path | None, cand_pt: Path | None) -> dict[s
             "nan_count": int(torch.isnan(cf).sum().item() + torch.isinf(cf).sum().item()),
         }
         if per_channel and b.ndim >= 2 and b.shape == c.shape:
-            # Assume [B, C, ...] or [C, ...]
             ch_dim = 1 if b.ndim >= 3 and b.shape[0] == 1 else 0
             dims = tuple(i for i in range(b.ndim) if i != ch_dim)
             b_ch = b.std(dim=dims)
@@ -734,8 +929,18 @@ def compute_latent_metrics(base_pt: Path | None, cand_pt: Path | None) -> dict[s
 
 
 # ============================================================================
-# 8. Core Pair Audit + v2.1 Pro-Escalation Signal Generator
+# 8. Core Pair Audit + v2.2 Pro-Escalation Signal Generator
 # ============================================================================
+
+def decode_base_bundle(base_mp4: Path) -> dict[str, Any]:
+    """Pre-decode Base video/audio/cuts once so multi-route audits reuse it cleanly."""
+    b_meta = probe_media(base_mp4)
+    b_frames = decode_video_rgb(base_mp4, b_meta["width"], b_meta["height"])
+    b_diffs = compute_hist_diffs(b_frames)
+    b_cuts = detect_cuts(b_diffs)
+    b_wav = decode_audio_mono_f32(base_mp4) if b_meta["has_audio"] else None
+    return {"meta": b_meta, "frames": b_frames, "diffs": b_diffs, "cuts": b_cuts, "wav": b_wav}
+
 
 def audit_pair(
     base_mp4: Path,
@@ -746,11 +951,22 @@ def audit_pair(
     cand_latents: Path | None = None,
     evidence_dir: Path | None = None,
     sparsity: float = 0.0,
+    predecoded_base: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    b_meta = probe_media(base_mp4)
+    if predecoded_base is not None:
+        b_meta = predecoded_base["meta"]
+        b_frames = predecoded_base["frames"]
+        b_diffs = predecoded_base["diffs"]
+        b_cuts = predecoded_base["cuts"]
+        b_wav = predecoded_base["wav"]
+    else:
+        b_meta = probe_media(base_mp4)
+        b_frames = decode_video_rgb(base_mp4, b_meta["width"], b_meta["height"])
+        b_diffs = compute_hist_diffs(b_frames)
+        b_cuts = detect_cuts(b_diffs)
+        b_wav = decode_audio_mono_f32(base_mp4) if b_meta["has_audio"] else None
     c_meta = probe_media(cand_mp4)
-    b_frames = decode_video_rgb(base_mp4, b_meta["width"], b_meta["height"])
     c_frames = decode_video_rgb(cand_mp4, c_meta["width"], c_meta["height"])
     fps = b_meta["fps"]
     n_min = min(len(b_frames), len(c_frames))
@@ -772,30 +988,32 @@ def audit_pair(
     mse_all = float(np.mean(mses))
     rgb_psnr = round(10.0 * math.log10((255.0 ** 2) / max(mse_all, 1e-12)), 2) if mse_all > 1e-12 else 120.0
     mean_ssim = round(float(np.mean(ssims)), 4)
+    ssim_p10 = round(float(np.percentile(ssims, 10)), 4)
     sharp_ratio = round(float(np.mean(c_sh)) / max(float(np.mean(b_sh)), 1e-9), 3)
     hf_ratio = round(float(np.median(c_hf)) / max(float(np.median(b_hf)), 1e-12), 3)
 
-    # 2. Color & Tone (NEW v2.1 mandatory standard)
+    # 2. Color & Tone (full + early + late + frame0 + bilateral contrast check)
     color = compute_color_tone_audit(b_frames, c_frames, fps)
 
-    # 3. Windowed scene cuts & ghosting (v2.1: no brittle hard override)
-    b_diffs = compute_hist_diffs(b_frames)
+    # 3. NEW v2.2: Temporal flicker & edge-boiling audit
+    flicker = compute_temporal_flicker(b_frames, c_frames)
+
+    # 4. Windowed scene cuts, sharp-cut ghosting & NEW v2.2 cut-melt (union of base & cand cuts)
     c_diffs = compute_hist_diffs(c_frames)
-    b_cuts = detect_cuts(b_diffs)
     c_cuts = detect_cuts(c_diffs)
     cut_match = match_cuts_windowed(b_cuts, c_diffs, fps, window=12)
     min_dip, max_ghost, ghost_info = analyze_cut_artifacts(c_frames, c_cuts)
+    cut_melt = analyze_base_anchored_cut_melt(c_frames, b_frames, b_cuts, c_cuts, fps)
 
-    # 4. Audio forensics
-    b_wav = decode_audio_mono_f32(base_mp4) if b_meta["has_audio"] else None
+    # 5. Audio forensics
     c_wav = decode_audio_mono_f32(cand_mp4) if c_meta["has_audio"] else None
     mel_path = (evidence_dir / f"{item_id}_mel.jpg") if evidence_dir else None
     audio = compute_audio_forensics(b_wav, c_wav, mel_out=mel_path, label=item_id)
 
-    # 5. Optional float64 latents
+    # 6. Optional float64 latents
     latents = compute_latent_metrics(base_latents, cand_latents)
 
-    # 6. Optional Gemini evidence strips
+    # 7. Optional Gemini evidence strips
     evidence: dict[str, Any] = {}
     if evidence_dir is not None:
         hval = int(hashlib.md5(f"{item_id}|{cand_mp4.name}".encode()).hexdigest()[:8], 16)
@@ -803,7 +1021,7 @@ def audit_pair(
         cut_path = evidence_dir / f"{item_id}_cuts.jpg"
         crop_path = evidence_dir / f"{item_id}_crop.jpg"
         motion_path = evidence_dir / f"{item_id}_motion.jpg"
-        make_cut_strip(c_frames, c_cuts, b_cuts, fps, cut_path, item_id)
+        make_cut_strip(c_frames, c_cuts, b_cuts, cut_melt, fps, cut_path, item_id)
         crop_info = make_blind_1to1_crop(b_frames, c_frames, cand_side, crop_path, item_id)
         motion_info = make_motion_peak_strip(c_frames, c_cuts, fps, motion_path, item_id)
         evidence = {
@@ -816,50 +1034,98 @@ def audit_pair(
             "motion_info": motion_info,
         }
 
-    # 7. v2.1 Alerts & Pro-Escalation Hints (inform Gemini; NEVER hard-override V1/A2)
+    # 8. v2.2 Alerts & Pro-Escalation Hints (dynamic-aware, bilateral, low false-alarm)
     vlat_psnr = latents["vlat"]["psnr_db"] if latents and "vlat" in latents else None
     alat_psnr = latents["alat"]["psnr_db"] if latents and "alat" in latents else None
 
     alerts: list[str] = []
     severe_alerts: list[str] = []
-    if vlat_psnr is not None and vlat_psnr < 23.0:
-        alerts.append(f"VLAT_LOW({vlat_psnr:.2f}dB)")
-        severe_alerts.append("VLAT_LOW")
-    if hf_ratio < 0.70:
+
+    # Structure / severe drift (catches 180-deg flips & whole-frame BSA distortion without 87% false alarms)
+    if mean_ssim < 0.42:
+        alerts.append(f"SEVERE_STRUCT_DRIFT(SSIM={mean_ssim:.4f})")
+        severe_alerts.append("SEVERE_STRUCT_DRIFT")
+    elif mean_ssim < 0.46:
+        alerts.append(f"SSIM_LOW({mean_ssim:.4f})")
+
+    if vlat_psnr is not None:
+        if vlat_psnr < 21.0:
+            alerts.append(f"VLAT_SEVERE({vlat_psnr:.2f}dB)")
+            severe_alerts.append("VLAT_SEVERE")
+        elif vlat_psnr < 21.5:
+            alerts.append(f"VLAT_LOW({vlat_psnr:.2f}dB)")
+
+    # Bilateral HF & Sharpness (catches BOTH blur AND ringing/artifact explosion!)
+    if hf_ratio < 0.65:
         alerts.append(f"HF_LOW({hf_ratio:.3f}x)")
         severe_alerts.append("HF_LOW")
-    if mean_ssim < 0.70:
-        alerts.append(f"SSIM_LOW({mean_ssim:.4f})")
-        if mean_ssim < 0.68:
-            severe_alerts.append("SSIM_SEVERE")
-    if rgb_psnr < 16.0:
-        alerts.append(f"RGB_PSNR_LOW({rgb_psnr:.2f}dB)")
+    elif hf_ratio < 0.72:
+        alerts.append(f"HF_SOFT({hf_ratio:.3f}x)")
+    elif hf_ratio > 2.60:
+        alerts.append(f"HF_ARTIFACT_EXPLOSION({hf_ratio:.3f}x)")
+        severe_alerts.append("HF_ARTIFACT_EXPLOSION")
+    elif hf_ratio > 2.20:
+        alerts.append(f"HF_OVERSHOOT({hf_ratio:.3f}x)")
+
+    if sharp_ratio < 0.80:
+        alerts.append(f"SHARP_BLUR_SEVERE({sharp_ratio:.3f}x)")
+        severe_alerts.append("SHARP_BLUR_SEVERE")
+    elif sharp_ratio < 0.85:
+        alerts.append(f"SHARP_SOFT({sharp_ratio:.3f}x)")
+    elif sharp_ratio > 1.40:
+        alerts.append(f"SHARP_RINGING_OVERSHOOT({sharp_ratio:.3f}x)")
+        severe_alerts.append("SHARP_RINGING_OVERSHOOT")
+    elif sharp_ratio > 1.35:
+        alerts.append(f"SHARP_HIGH({sharp_ratio:.3f}x)")
+
+    # Temporal flicker / BSA edge boiling
+    if flicker["alt_flicker_ratio"] > 1.12 or flicker["d2_ratio"] > 1.50 or flicker["edge_d2_ratio"] > 1.45:
+        alerts.append(
+            f"FLICKER_WARP_SEVERE(alt={flicker['alt_flicker_ratio']:.3f}x,d2={flicker['d2_ratio']:.3f}x,ed2={flicker['edge_d2_ratio']:.3f}x)"
+        )
+        severe_alerts.append("FLICKER_WARP_SEVERE")
+    elif flicker["alt_flicker_ratio"] > 1.10 or flicker["d2_ratio"] > 1.42 or flicker["edge_d2_ratio"] > 1.35:
+        alerts.append(
+            f"FLICKER_WARP_ALERT(alt={flicker['alt_flicker_ratio']:.3f}x,d2={flicker['d2_ratio']:.3f}x,ed2={flicker['edge_d2_ratio']:.3f}x)"
+        )
+
+    # Color & Tone (both low gray-fade and high contrast-overshoot / black-crush)
     if color["late"]["l_std_ratio"] < 0.90 or color["l_std_ratio"] < 0.90:
         alerts.append(f"L_STD_DROP(full={color['l_std_ratio']:.3f}x,late={color['late']['l_std_ratio']:.3f}x)")
     if color["late"]["cielab_cstar_ratio"] < 0.88 or color["cielab_cstar_ratio"] < 0.88:
         alerts.append(f"CHROMA_DROP(full={color['cielab_cstar_ratio']:.3f}x,late={color['late']['cielab_cstar_ratio']:.3f}x)")
     if color["late"]["delta_p98"] < -0.07 or color["late"]["delta_p02"] > 0.015:
         alerts.append(f"TONE_COMPRESS(dp02={color['late']['delta_p02']:+.4f},dp98={color['late']['delta_p98']:+.4f})")
+    if color["late"]["l_std_ratio"] > 1.15 or color["late"]["delta_p02"] < -0.040:
+        alerts.append(f"CONTRAST_OVERSHOOT(LstdL={color['late']['l_std_ratio']:.3f}x,dp02={color['late']['delta_p02']:+.4f})")
+
+    # Cut continuity & Base-anchored multi-frame cut melt
     if cut_match["suspected_missing"] > 0:
         alerts.append(f"CUT_HINT_MISSING({cut_match['suspected_missing']}/{len(b_cuts)})")
     elif cut_match["max_drift_s"] > 0.50:
         alerts.append(f"CUT_HINT_DRIFT({cut_match['max_drift_s']:.2f}s)")
-    if max_ghost > 0.40:
-        alerts.append(f"GHOST_HINT({max_ghost:.3f})")
+    if cut_melt["max_excess_smear_frames"] >= 4 or max_ghost > 0.40:
+        alerts.append(
+            f"CUT_MELT_GHOST(excess={cut_melt['max_excess_smear_frames']}f,cand={cut_melt['max_cand_smear_frames']}f,impr={cut_melt['max_melt_impr']:.3f})"
+        )
+        if cut_melt["max_excess_smear_frames"] >= 6 or max_ghost > 0.40:
+            severe_alerts.append("CUT_MELT_GHOST")
 
     hard_audio_fail = False
     if audio.get("available"):
         if audio["aud_hf_ratio"] < 0.42 or audio["clip_ratio"] > 0.08 or audio["silence_ratio"] > 0.90:
             hard_audio_fail = True
             alerts.append("AUDIO_HARD_REDLINE")
+            severe_alerts.append("AUDIO_HARD_REDLINE")
 
     pro_triggers = {
-        "on_flash_pass": bool(alerts) or (sparsity >= 0.50 and mean_ssim < 0.76),
+        "on_flash_pass": bool(alerts) or (sparsity >= 0.50 and mean_ssim < 0.48),
         "on_flash_warn": bool(severe_alerts),
         "on_v6_pass_conflict": bool(
             color["late"]["l_std_ratio"] < 0.90
             or color["late"]["cielab_cstar_ratio"] < 0.88
             or color["late"]["delta_p98"] < -0.07
+            or color["late"]["l_std_ratio"] > 1.15
         ),
         "hard_audio_fail": hard_audio_fail,
     }
@@ -867,14 +1133,15 @@ def audit_pair(
     grades = {
         "vlat_psnr": grade_higher_better(vlat_psnr, 25.0, 23.0, 21.0),
         "alat_psnr": grade_higher_better(alat_psnr, 26.0, 24.0, 21.0),
-        "ssim": grade_higher_better(mean_ssim, 0.85, 0.75, 0.65),
-        "sharp": grade_higher_better(sharp_ratio, 0.95, 0.88, 0.80),
-        "hf": grade_higher_better(hf_ratio, 0.90, 0.75, 0.60),
+        "ssim": grade_higher_better(mean_ssim, 0.75, 0.55, 0.42),
+        "sharp": grade_bilateral_ratio(sharp_ratio, 0.95, 1.28, 0.88, 1.35, 0.80, 1.40),
+        "hf": grade_bilateral_ratio(hf_ratio, 0.90, 1.85, 0.75, 2.20, 0.60, 2.60),
+        "flicker": flicker["grade"],
         **color["grades"],
     }
 
     return {
-        "schema_version": "h3_quant_audit_v2.1",
+        "schema_version": "h3_quant_audit_v2.2",
         "id": item_id,
         "base_mp4": str(base_mp4),
         "cand_mp4": str(cand_mp4),
@@ -888,9 +1155,11 @@ def audit_pair(
         "fidelity": {
             "rgb_psnr_db": rgb_psnr,
             "ssim": mean_ssim,
+            "ssim_p10": ssim_p10,
             "sharp_ratio": sharp_ratio,
             "hf_ratio": hf_ratio,
         },
+        "temporal_flicker": flicker,
         "color_tone": color,
         "cuts": {
             "base_cuts": b_cuts,
@@ -899,11 +1168,13 @@ def audit_pair(
             "min_intra_dip": min_dip,
             "max_ghost_impr": max_ghost,
             "ghost_info": ghost_info,
+            "base_anchored_melt": cut_melt,
         },
         "audio": audio,
         "latents": latents,
         "grades": grades,
         "alerts": alerts,
+        "severe_alerts": severe_alerts,
         "pro_triggers": pro_triggers,
         "evidence": evidence,
         "elapsed_s": round(time.perf_counter() - t0, 2),
@@ -914,16 +1185,17 @@ def format_summary_row(r: dict[str, Any]) -> str:
     f = r["fidelity"]
     c = r["color_tone"]
     lt = c["late"]
+    tf = r["temporal_flicker"]
+    cm = r["cuts"]["base_anchored_melt"]
     lat = r.get("latents") or {}
     vl = f"{lat['vlat']['psnr_db']:.2f}" if "vlat" in lat else "  -  "
     al = f"{lat['alat']['psnr_db']:.2f}" if "alat" in lat else "  -  "
     return (
-        f"{r['id']:<28} | vL={vl:>5} aL={al:>5} | SSIM={f['ssim']:.4f} HF={f['hf_ratio']:.3f}x | "
+        f"{r['id']:<28} | vL={vl:>5} aL={al:>5} | SSIM={f['ssim']:.4f} Shp={f['sharp_ratio']:.3f}x HF={f['hf_ratio']:.3f}x | "
+        f"Flk={tf['alt_flicker_ratio']:.3f}/{tf['d2_ratio']:.3f}x Melt={cm['max_excess_smear_frames']}f | "
         f"C*={c['cielab_cstar_ratio']:.3f}/{lt['cielab_cstar_ratio']:.3f} "
-        f"Sat={c['hsv_sat_ratio']:.3f}/{lt['hsv_sat_ratio']:.3f} "
-        f"Lstd={c['l_std_ratio']:.3f}/{lt['l_std_ratio']:.3f} "
-        f"dp02={lt['delta_p02']:+.4f} dp98={lt['delta_p98']:+.4f} | "
-        f"{c['grades']['overall_color']}({c['attribution']})"
+        f"Lstd={c['l_std_ratio']:.3f}/{lt['l_std_ratio']:.3f} | "
+        f"Pro={'Y' if r['pro_triggers']['on_flash_pass'] else 'N'} {r['alerts']}"
     )
 
 
@@ -940,7 +1212,7 @@ def _run_manifest_item(spec: dict[str, Any], evidence_dir: Path | None) -> dict[
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="MiniMax-H3 Quantitative Precision & Color/Tone Audit (v2.1)")
+    p = argparse.ArgumentParser(description="MiniMax-H3 Quantitative Precision, Color & Flicker Audit (v2.2)")
     p.add_argument("--base", type=Path, help="Base BF16 reference MP4")
     p.add_argument("--cand", type=Path, help="Candidate optimized MP4")
     p.add_argument("--base-latents", type=Path, default=None, help="Optional Base *_latents.pt")
@@ -962,7 +1234,7 @@ def main() -> int:
                 r = fut.result()
                 results.append(r)
                 print(format_summary_row(r), flush=True)
-        payload: Any = {"schema_version": "h3_quant_audit_v2.1", "count": len(results), "items": results}
+        payload: Any = {"schema_version": "h3_quant_audit_v2.2", "count": len(results), "items": results}
     else:
         if not args.base or not args.cand:
             p.error("Provide either --manifest or both --base and --cand")

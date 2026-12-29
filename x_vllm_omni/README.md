@@ -99,9 +99,14 @@ On **8 × Ascend 950 DT (96 GiB/card)** with unmodified `vllm-omni` (`v0.35.0rc2
 
 | Profile (`XGEN_OMNI_PROFILE`) | Preset Alias | Omni Quant Flag | DiT & Attention Backend |
 | --- | --- | --- | --- |
-| `950_s0_base` (`950_bf16`) | `S0_base` | *(none — BF16)* | Keeps Omni BF16 DiT calculation precision + xGen 950DT lossless Triton Mod V2 / Cross-Block / QK-RoPE / `npu_swiglu` + M1 bit-exact BF16 Ascend C FA + 50-layer BF16 residency + paired batched VAE |
-| `950_step1` (`950_step1_adaln_int8`) | `Step1_adaln_int8` | `--diffusion-quantization-config '{"transformer":{"method":"int8"}}'` | INT8 GEMM (FRACTAL_NZ prepacked) + 950DT fused Residual/RMSNorm/AdaLN/Dynamic-INT8-Quant + QK-RoPE + single-collective SP8 + Ascend C HiF8 M4.3 FA + Omni native W8A8 `final_layer.adaln_proj` |
-| `950_step5a3` (`950_step5a3_adaln_int8`) | `Step5a3_adaln_int8` | `--diffusion-quantization-config '{"transformer":{"method":"int8"}}'` | `950_step1` + Ascend C HiF8 M4.3 Block-Sparse Attention (`sp=0.70`, dense steps `0..1` and `16..19`, `prefix_extra=1024`, `mask_reuse=2`) |
+| `950_s0_base` (`950_bf16`) | `S0_base` | *(none — BF16)* | Keeps Omni BF16 DiT calculation precision + xGen 950DT lossless Triton Mod V2 / Cross-Block / QK-RoPE / `npu_swiglu` + overlapped PHAA SP8 (`XGEN_950_OMNI_PHAA_CHUNKS=7`, 2-block pacing) + M1 bit-exact BF16 Ascend C FA + 50-layer BF16 residency (early 26 GiB AdaLN CPU offload) + paired batched ND VAE + FP32 Audio VAE |
+| `950_step1` (`950_step1_adaln_int8`) | `Step1_adaln_int8` | `--diffusion-quantization-config '{"transformer":{"method":"int8"}}'` | INT8 GEMM (direct-residency `FRACTAL_NZ` prepacked) + 950DT fused Residual/RMSNorm/AdaLN/Dynamic-INT8-Quant + QK-RoPE + overlapped PHAA SP8 + Ascend C HiF8 M4.3 FA + Omni native W8A8 `final_layer.adaln_proj` + FP32 Audio VAE |
+| `950_step5a3` (`950_step5a3_adaln_int8`) | `Step5a3_adaln_int8` | `--diffusion-quantization-config '{"transformer":{"method":"int8"}}'` | `950_step1` + Ascend C HiF8 M4.3 Block-Sparse Attention (`sp=0.70`, dense steps `0..1` and `16..19`, `mask_reuse=2`, compact text/audio protected spans via `XGEN_950_BSA_MAX_PREFIX_RATIO=0.15` to prevent multi-ref Top-K starvation) |
+
+> **950 DT defaults & hardware boundaries**:
+> - **Reference resize alignment**: When a Ref2VA request omits `reference_resize_mode`, the 950 DT plugin defaults it to `"max"` (short edge `<= 2048`, matching standalone `--h3_reference_image_resize_mode max`; override with explicit request parameter or `XGEN_OMNI_REF_RESIZE_MODE=none`).
+> - **ND VAE decoder & FP32 Audio VAE**: Ascend 950 DT FP16/BF16 `F.linear` requires native ND weights (never call 910B3 `pack_decoder` on 950 DT), and Audio VAE stays strictly FP32 across all hardware.
+> - **PHAA memory pacing**: `XGEN_950_PHAA_MAX_INFLIGHT=2` (default) bounds cross-stream lookahead under `expandable_segments:True` + `TASK_QUEUE_ENABLE=2`, keeping peak HBM around `43–48 GiB / 96 GiB` even on heavy ref-video + 6-image workloads.
 
 Build the three Ascend 950 DT Ascend C attention extensions once, install the plugin, and launch with [omni_950_xgen.sh](../tools/h3_sp8/omni_950_xgen.sh) (see [950 DT V0.7.4 Handoff](../docs/H3-NPU-950DT-V074-HANDOFF.md)):
 

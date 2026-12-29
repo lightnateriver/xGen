@@ -42,7 +42,18 @@ from .resident import INT8_METHODS, native_weights, timed
 
 LOG = logging.getLogger("vllm_omni.xgen.950")
 _EXT_CACHE: dict[str, Any] = {}
+_COMM_STREAMS: dict[int, Any] = {}
+_COMM_PACING_EVENTS: dict[int, list[Any]] = {}
 _NPU950_AIV_CORES = 64
+
+
+def _get_comm_stream_950(device: torch.device):
+    idx = device.index if device.index is not None else 0
+    stream = _COMM_STREAMS.get(idx)
+    if stream is None:
+        stream = torch.npu.Stream(device=device)
+        _COMM_STREAMS[idx] = stream
+    return stream
 
 
 def _import_950_mod(name: str):
@@ -107,6 +118,70 @@ def _extract_prefix_len(video_layout: Any, vsa_prefix_segments: tuple[int, ...] 
             if start is not None:
                 return max(0, int(start))
     return 0
+
+
+def _extract_bsa_protected_spans(
+    video_layout: Any,
+    vsa_prefix_segments: tuple[int, ...] | None,
+    max_seqlen: int,
+    *,
+    extra_prefix: int = 1024,
+    max_dense_seg_tokens: int = 2560,
+    max_prefix_ratio: float = 0.15,
+) -> tuple[tuple[int, int], ...]:
+    """Extract compact (start, end) control/audio token spans that stay 100% dense under BSA.
+
+    In vLLM-Omni Ref2VA, ``vsa_prefix_segments`` lays out:
+        [text_sl, ref_block_0, ..., ref_block_k, target_audio_sl]
+    followed by ``target_video_sl``. Visual reference segments can span 45%-65% of
+    ``max_seqlen``; forcing them all dense starves video-to-video Top-K to 0 and ruins
+    both temporal coherence and speedup. Keep text, compact audio-ref segments, and
+    target audio 100% dense while letting large visual reference blocks compete via
+    content-adaptive Top-K alongside long-range target-video frames.
+    """
+    L = max(0, int(max_seqlen))
+    if L == 0:
+        return ()
+    extra = max(0, int(extra_prefix))
+    if vsa_prefix_segments:
+        segs = [max(0, int(s)) for s in vsa_prefix_segments if int(s) > 0]
+        if not segs:
+            return ()
+        total_prefix = sum(segs)
+        if total_prefix <= int(max_prefix_ratio * L):
+            return ((0, min(L, total_prefix + extra)),)
+        spans: list[tuple[int, int]] = []
+        cursor = 0
+        for idx, seg_len in enumerate(segs):
+            start = cursor
+            end = min(L, cursor + seg_len)
+            cursor += seg_len
+            if idx == 0:
+                spans.append((0, min(L, min(seg_len, max_dense_seg_tokens) + extra)))
+            elif seg_len <= max_dense_seg_tokens:
+                spans.append((start, end))
+        spans.sort()
+        merged: list[tuple[int, int]] = []
+        for s, e in spans:
+            if e <= s:
+                continue
+            if merged and s <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            else:
+                merged.append((s, e))
+        return tuple(merged)
+
+    prefix = _extract_prefix_len(video_layout, None, L)
+    if prefix <= 0:
+        return ()
+    if prefix <= int(max_prefix_ratio * L):
+        return ((0, min(L, prefix + extra)),)
+    head_end = min(prefix, max_dense_seg_tokens + extra)
+    audio_tail = min(1024, max(0, prefix - head_end))
+    out_spans = [(0, min(L, head_end))]
+    if audio_tail > 0:
+        out_spans.append((prefix - audio_tail, min(L, prefix)))
+    return tuple(out_spans)
 
 
 def _rms_norm_adaln_950_bf16(x, norm_w, shift, scale, indices, eps, pending_gate):
@@ -260,11 +335,14 @@ def _run_950_attention(
     layer_index: int,
     prefix_len: int,
     hits: dict,
+    cache_key_id: int | None = None,
+    protected_spans: tuple[tuple[int, int], ...] | None = None,
 ) -> torch.Tensor:
-    """Dispatch BNSD [1, 7, L, 128] attention to Ascend 950 DT kernels."""
+    """Dispatch BNSD [1, H_chunk, L, 128] attention to Ascend 950 DT kernels."""
     L = q.shape[2]
     attn_scale = 1.0 / math.sqrt(128.0)
     cores = int(os.environ.get("XGEN_950_H3_ATTN_CORES", "32"))
+    cid = layer_index if cache_key_id is None else cache_key_id
 
     if mode == "s0_base":
         ext_bf16 = load_950_ext("h3_fa_bf16_ext", "m1_bf16")
@@ -276,7 +354,7 @@ def _run_950_attention(
 
     if mode == "step5a3" and L >= 1024:
         bsa_mod = _import_950_mod("bsa_fast_950")
-        if step == 0 and layer_index == 0 and bsa_mod is not None:
+        if step == 0 and cid == 0 and bsa_mod is not None:
             bsa_mod.clear_bsa_step_cache()
         skip_steps = int(os.environ.get("XGEN_950_BSA_SKIP_STEPS", "2"))
         end_step = int(os.environ.get("XGEN_950_BSA_END_STEP", "16"))
@@ -293,8 +371,9 @@ def _run_950_attention(
                     attn_scale=attn_scale,
                     t_idx=step,
                     skip_steps=skip_steps,
-                    cache_key_id=layer_index,
+                    cache_key_id=cid,
                     mask_reuse=int(os.environ.get("XGEN_950_BSA_MASK_REUSE", "2")),
+                    protected_spans=protected_spans,
                 )
 
     ext_m43 = load_950_ext("h3_fa_m43_ext", "m43_fused_hif8")
@@ -304,6 +383,152 @@ def _run_950_attention(
 
     hits["fa_950_sdpa_fallback"] += 1
     return F.scaled_dot_product_attention(q, k, v, scale=attn_scale)
+
+
+def _sp8_phaa_attention_950(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    group,
+    max_seqlen: int,
+    packed_total: int,
+    mode: str,
+    step: int,
+    layer_index: int,
+    prefix_len: int,
+    protected_spans: tuple[tuple[int, int], ...] | None,
+    hits: dict,
+) -> torch.Tensor:
+    """Overlapped PHAA Ulysses SP8 attention on Ascend 950 DT (matches standalone --phaa_num 7).
+
+    Splits the 7 local heads/rank into ``XGEN_950_OMNI_PHAA_CHUNKS`` chunks (default 7) and
+    overlaps chunk c+1 QKV All-to-All and chunk c-1 Out All-to-All on a dedicated comm stream
+    against chunk c Ascend C FlashAttention on the compute stream, using device-side stream
+    join (zero host sync). Set ``XGEN_950_OMNI_PHAA_CHUNKS=1`` for single-collective fallback.
+    """
+    num_chunks = int(os.environ.get("XGEN_950_OMNI_PHAA_CHUNKS", "7"))
+    num_chunks = max(1, min(7, num_chunks))
+    if num_chunks == 1:
+        qb, kb, vb = _sp8_ulysses_qkv(q, k, v, group, max_seqlen)
+        attn_out = _run_950_attention(
+            qb, kb, vb, mode=mode, step=step, layer_index=layer_index,
+            prefix_len=prefix_len, hits=hits, cache_key_id=layer_index,
+            protected_spans=protected_spans,
+        )
+        return _sp8_ulysses_out(attn_out, group, packed_total)
+
+    t_local = q.shape[0]
+    base, rem = divmod(7, num_chunks)
+    chunk_sizes = [base + (1 if i < rem else 0) for i in range(num_chunks)]
+    chunk_offsets = [sum(chunk_sizes[:i]) for i in range(num_chunks)]
+
+    q4 = q.view(t_local, 8, 7, 128)
+    k4 = k.view(t_local, 8, 7, 128)
+    v4 = v.view(t_local, 8, 7, 128)
+
+    compute_stream = torch.npu.current_stream()
+    comm_stream = _get_comm_stream_950(q.device)
+    dev_idx = q.device.index if q.device.index is not None else 0
+    max_in_flight = int(os.environ.get("XGEN_950_PHAA_MAX_INFLIGHT", "2"))
+    pacing_q = _COMM_PACING_EVENTS.setdefault(dev_idx, [])
+    if max_in_flight > 0 and len(pacing_q) >= max_in_flight:
+        pacing_q.pop(0).synchronize()
+
+    def _pack_chunk(offset: int, cs: int) -> torch.Tensor:
+        return (
+            torch.stack(
+                (
+                    q4[:, :, offset:offset + cs, :],
+                    k4[:, :, offset:offset + cs, :],
+                    v4[:, :, offset:offset + cs, :],
+                ),
+                dim=0,
+            )
+            .permute(2, 0, 1, 3, 4)
+            .contiguous()
+        )
+
+    pack_ready = [torch.npu.Event() for _ in range(num_chunks)]
+    qkv_ready = [torch.npu.Event() for _ in range(num_chunks)]
+    attn_done = [torch.npu.Event() for _ in range(num_chunks)]
+
+    # Allocate QKV exchange buffers on-demand (<=2 chunks live at once) and avoid
+    # record_stream() limbo accumulation under expandable_segments + TASK_QUEUE_ENABLE=2:
+    # every send/recv buffer stays strongly referenced on compute_stream until after
+    # compute_stream explicitly waits on qkv_ready[c] (for QKV) or comm_stream (for out).
+    out_sends: list[torch.Tensor] = []
+    out_recvs: list[torch.Tensor] = [
+        torch.empty((8, t_local, cs, 128), dtype=q.dtype, device=q.device)
+        for cs in chunk_sizes
+    ]
+
+    qkv_send_cur: torch.Tensor | None = _pack_chunk(chunk_offsets[0], chunk_sizes[0])
+    qkv_recv_cur: torch.Tensor | None = torch.empty_like(qkv_send_cur)
+    pack_ready[0].record(compute_stream)
+    with torch.npu.stream(comm_stream):
+        comm_stream.wait_event(pack_ready[0])
+        dist.all_to_all_single(qkv_recv_cur, qkv_send_cur, group=group)
+        qkv_ready[0].record(comm_stream)
+
+    pad_tail = packed_total - max_seqlen
+    for c in range(num_chunks):
+        cs = chunk_sizes[c]
+        qkv_send_nxt: torch.Tensor | None = None
+        qkv_recv_nxt: torch.Tensor | None = None
+        if c + 1 < num_chunks:
+            qkv_send_nxt = _pack_chunk(chunk_offsets[c + 1], chunk_sizes[c + 1])
+            qkv_recv_nxt = torch.empty_like(qkv_send_nxt)
+            pack_ready[c + 1].record(compute_stream)
+            with torch.npu.stream(comm_stream):
+                comm_stream.wait_event(pack_ready[c + 1])
+                dist.all_to_all_single(qkv_recv_nxt, qkv_send_nxt, group=group)
+                qkv_ready[c + 1].record(comm_stream)
+
+        compute_stream.wait_event(qkv_ready[c])
+        # comm_stream finished reading qkv_send_cur before recording qkv_ready[c].
+        qkv_send_cur = None
+        # [8, 3, T_local, cs, 128] -> [3, 8*T_local, cs, 128] -> [:max_seqlen] -> [1, cs, L, 128]
+        qkv_full = qkv_recv_cur.permute(1, 0, 2, 3, 4).reshape(3, packed_total, cs, 128)[:, :max_seqlen]
+        qb = qkv_full[0].transpose(0, 1).unsqueeze(0).contiguous()
+        kb = qkv_full[1].transpose(0, 1).unsqueeze(0).contiguous()
+        vb = qkv_full[2].transpose(0, 1).unsqueeze(0).contiguous()
+        qkv_full = None
+        qkv_recv_cur = None
+
+        attn_out = _run_950_attention(
+            qb, kb, vb, mode=mode, step=step, layer_index=layer_index,
+            prefix_len=prefix_len, hits=hits, cache_key_id=layer_index * num_chunks + c,
+            protected_spans=protected_spans,
+        )
+        qb = kb = vb = None
+
+        o = attn_out.squeeze(0).transpose(0, 1)  # [L, cs, 128]
+        if pad_tail > 0:
+            o = F.pad(o, (0, 0, 0, 0, 0, pad_tail))
+        o_send = o.reshape(8, t_local, cs, 128).contiguous()
+        out_sends.append(o_send)
+        attn_done[c].record(compute_stream)
+
+        with torch.npu.stream(comm_stream):
+            comm_stream.wait_event(attn_done[c])
+            dist.all_to_all_single(out_recvs[c], o_send, group=group)
+
+        qkv_send_cur, qkv_recv_cur = qkv_send_nxt, qkv_recv_nxt
+
+    compute_stream.wait_stream(comm_stream)
+    out_sends.clear()
+    out_full = torch.empty((t_local, 8, 7, 128), dtype=q.dtype, device=q.device)
+    for c in range(num_chunks):
+        off, cs = chunk_offsets[c], chunk_sizes[c]
+        out_full[:, :, off:off + cs, :] = out_recvs[c].transpose(0, 1)
+    out_recvs.clear()
+    if max_in_flight > 0:
+        done_ev = torch.npu.Event()
+        done_ev.record(comm_stream)
+        pacing_q.append(done_ev)
+    hits["phaa_950_blocks"] += 1
+    return out_full.reshape(t_local, 7168)
 
 
 def unsupported_reason_950(block, x, kwargs, *, expect_int8: bool) -> str | None:
@@ -399,6 +624,17 @@ class XGen950Block(MiniMaxH3DiTBlock):
         prefix_len = _extract_prefix_len(
             kwargs.get("video_layout"), kwargs.get("vsa_prefix_segments"), max_seqlen
         )
+        protected_spans = (
+            _extract_bsa_protected_spans(
+                kwargs.get("video_layout"),
+                kwargs.get("vsa_prefix_segments"),
+                max_seqlen,
+                extra_prefix=int(os.environ.get("XGEN_950_BSA_PREFIX_EXTRA", "1024")),
+                max_prefix_ratio=float(os.environ.get("XGEN_950_BSA_MAX_PREFIX_RATIO", "0.15")),
+            )
+            if self._xgen_950_mode == "step5a3"
+            else None
+        )
         pending = kwargs.get("pending_gate")
 
         if not expect_int8:
@@ -409,12 +645,11 @@ class XGen950Block(MiniMaxH3DiTBlock):
             qkv, _ = self.attn.qkv_proj(h)
             q, k, v = qkv.view(x.shape[0], 3, 56, 128).unbind(dim=1)
             q, k = _qk_norm_rope_950(q, k, self.attn.q_norm, self.attn.k_norm, cos, sin)
-            qb, kb, vb = _sp8_ulysses_qkv(q, k, v, ulysses_group, max_seqlen)
-            attn_out = _run_950_attention(
-                qb, kb, vb, mode="s0_base", step=step,
-                layer_index=self.layer_index, prefix_len=prefix_len, hits=state.hits,
+            out_local = _sp8_phaa_attention_950(
+                q, k, v, group=ulysses_group, max_seqlen=max_seqlen, packed_total=packed_total,
+                mode="s0_base", step=step, layer_index=self.layer_index,
+                prefix_len=prefix_len, protected_spans=None, hits=state.hits,
             )
-            out_local = _sp8_ulysses_out(attn_out, ulysses_group, packed_total)
             attn_proj, _ = self.attn.out_proj(out_local)
             residual, h_ff = _rms_norm_adaln_950_bf16(
                 residual, self.norm2.weight, shift_mlp, scale_mlp, indices, self.norm2.variance_epsilon,
@@ -441,12 +676,11 @@ class XGen950Block(MiniMaxH3DiTBlock):
                 fc1 = projection(self.mlp.fc1)
 
             q, k = _qk_norm_rope_950(q, k, self.attn.q_norm, self.attn.k_norm, cos, sin)
-            qb, kb, vb = _sp8_ulysses_qkv(q, k, v, ulysses_group, max_seqlen)
-            attn_out = _run_950_attention(
-                qb, kb, vb, mode=self._xgen_950_mode, step=step,
-                layer_index=self.layer_index, prefix_len=prefix_len, hits=state.hits,
+            out_local = _sp8_phaa_attention_950(
+                q, k, v, group=ulysses_group, max_seqlen=max_seqlen, packed_total=packed_total,
+                mode=self._xgen_950_mode, step=step, layer_index=self.layer_index,
+                prefix_len=prefix_len, protected_spans=protected_spans, hits=state.hits,
             )
-            out_local = _sp8_ulysses_out(attn_out, ulysses_group, packed_total)
             oq, os_ = torch_npu.npu_dynamic_quant(out_local)
             attn_proj = matmul(oq, os_, projection(self.attn.out_proj), x.shape)
 

@@ -9,6 +9,7 @@ Env vars (all opt-in, 100% backward compatible):
 - XGEN_950_BSA_BACKEND         : Sparse backend ("npu_bsa" default, or "h3_m43_bsa" Step 3 Ascend C HiF8 NZ-512)
 - XGEN_950_BSA_LOCAL_RADIUS    : Local diagonal neighborhood radius in blocks (default 1)
 - XGEN_950_BSA_PREFIX_EXTRA    : Extra prefix tokens protected alongside [text|ref|audio] (default 1024)
+- XGEN_950_BSA_MAX_PREFIX_RATIO: Upper bound on forced-dense KV block fraction (default 0.15; 0 disables cap)
 - XGEN_950_BSA_MASK_REUSE      : Temporal block-mask reuse steps (default 1 = no reuse)
 """
 
@@ -29,8 +30,8 @@ except ImportError:
 
 _NPU950_AIV_CORES = 64
 _BSA_BIAS_CACHE: dict[tuple[int, int, int, str, torch.dtype], torch.Tensor] = {}
-_BSA512_BIAS_CACHE: dict[tuple[int, int, int, int, int, str, torch.dtype], tuple[torch.Tensor, torch.Tensor]] = {}
-_BSA512_BUF_CACHE: dict[tuple[int, int, int, int, int, int, str], tuple[torch.Tensor, torch.Tensor]] = {}
+_BSA512_BIAS_CACHE: dict[tuple, tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]] = {}
+_BSA512_BUF_CACHE: dict[tuple, torch.Tensor] = {}
 _BSA_MASK_STEP_CACHE: dict[tuple[int, int, int, int], tuple[int, torch.Tensor]] = {}
 _BSA512_STEP_CACHE: dict[tuple[int, int, int, int, int], tuple[int, torch.Tensor, torch.Tensor]] = {}
 
@@ -101,15 +102,85 @@ def _get_bsa_bias(nb: int, prefix_blocks: int, local_radius: int, device: torch.
     return bias
 
 
+def _resolve_bsa_budget(
+    L: int,
+    nbq: int,
+    nbv: int,
+    prefix_len: int,
+    extra_prefix: int,
+    local_radius: int,
+    sparsity: float,
+    protected_spans: tuple[tuple[int, int], ...] | None = None,
+    max_prefix_ratio: float | None = None,
+) -> tuple[tuple[int, ...], tuple[int, ...], int]:
+    """Resolve (dense_q_blocks, dense_v_blocks, k_keep) without starving adaptive video Top-K.
+
+    On multi-reference / video-reference Ref2VA, a naive full prefix (text + all refs + audio)
+    can reach 45%-65% of L. If forced-dense KV blocks >= (1 - sparsity) * nbv, k_keep clamps
+    to pref_v + 2*r + 1 and leaves ZERO content-adaptive video-to-video Top-K blocks, causing
+    severe temporal flicker/cloning and collapsing sparsity.
+    """
+    if max_prefix_ratio is None:
+        max_prefix_ratio = float(os.environ.get("XGEN_950_BSA_MAX_PREFIX_RATIO", "0.15"))
+    v_cap = nbv if max_prefix_ratio <= 0.0 else max(1, int(math.floor(max_prefix_ratio * nbv)))
+    q_cap = nbq if max_prefix_ratio <= 0.0 else max(1, int(math.floor(max_prefix_ratio * nbq)))
+
+    if protected_spans:
+        dq_set: set[int] = set()
+        dv_set: set[int] = set()
+        for raw_s, raw_e in protected_spans:
+            s = max(0, min(L, int(raw_s)))
+            e = max(s, min(L, int(raw_e)))
+            if e <= s:
+                continue
+            dq_set.update(range(s // 128, min(nbq, (e + 127) // 128)))
+            dv_set.update(range(s // 512, min(nbv, (e + 511) // 512)))
+        dv_set.add(0)
+        dense_v = tuple(sorted(dv_set))
+        dense_q = tuple(sorted(dq_set))
+        if len(dense_v) > v_cap:
+            keep_tail = min(max(1, v_cap // 3), len(dense_v))
+            keep_head = max(1, v_cap - keep_tail)
+            dense_v = tuple(sorted(set(dense_v[:keep_head]) | set(dense_v[-keep_tail:])))
+        if len(dense_q) > q_cap:
+            keep_tail = min(max(1, q_cap // 3), len(dense_q))
+            keep_head = max(1, q_cap - keep_tail)
+            dense_q = tuple(sorted(set(dense_q[:keep_head]) | set(dense_q[-keep_tail:])))
+    else:
+        prot_tok = max(int(prefix_len), 0) + max(int(extra_prefix), 0)
+        pref_q = min(nbq, (prot_tok + 127) // 128)
+        pref_v = min(nbv, max(1, (prot_tok + 511) // 512))
+        if pref_v > v_cap:
+            pref_v = v_cap
+        if pref_q > q_cap:
+            pref_q = q_cap
+        dense_q = tuple(range(pref_q))
+        dense_v = tuple(range(pref_v))
+
+    min_keep = min(nbv, len(dense_v) + 2 * max(local_radius, 0) + 1)
+    k_keep = min(nbv, max(min_keep, int(round((1.0 - sparsity) * nbv))))
+    return dense_q, dense_v, k_keep
+
+
 def _get_bsa512_bias_and_arange(
-    nbq: int, nbv: int, pref_q: int, pref_v: int, local_radius: int, device: torch.device, dtype: torch.dtype
-) -> tuple[torch.Tensor, torch.Tensor]:
-    key = (nbq, nbv, pref_q, pref_v, local_radius, str(device), dtype)
+    nbq: int,
+    nbv: int,
+    dense_q: tuple[int, ...],
+    dense_v: tuple[int, ...],
+    local_radius: int,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    key = (nbq, nbv, dense_q, dense_v, local_radius, str(device), dtype)
     val = _BSA512_BIAS_CACHE.get(key)
     if val is None:
         m = torch.zeros((nbq, nbv), dtype=torch.bool, device=device)
-        if pref_v > 0:
-            m[:, :pref_v] = True
+        if dense_v:
+            if dense_v == tuple(range(len(dense_v))):
+                m[:, :len(dense_v)] = True
+            else:
+                v_sel = torch.tensor(dense_v, dtype=torch.long, device=device)
+                m[:, v_sel] = True
         if local_radius >= 0:
             q_vblk = torch.arange(nbq, device=device) // 4
             v_idx = torch.arange(nbv, device=device)
@@ -119,7 +190,9 @@ def _get_bsa512_bias_and_arange(
         bias[:, 0] = 2e4
         bias = bias.view(1, 1, nbq, nbv).contiguous()
         all_v = torch.arange(nbv, dtype=torch.int32, device=device).view(1, 1, 1, nbv).contiguous()
-        val = (bias, all_v)
+        is_contig = dense_q == tuple(range(len(dense_q)))
+        dense_q_idx = None if (not dense_q or is_contig) else torch.tensor(dense_q, dtype=torch.long, device=device)
+        val = (bias, all_v, dense_q_idx)
         _BSA512_BIAS_CACHE[key] = val
     return val
 
@@ -178,17 +251,16 @@ def _run_m43_bsa_512(
     skip_steps: int,
     cache_key_id: int,
     mask_reuse: int | None = None,
+    protected_spans: tuple[tuple[int, int], ...] | None = None,
 ) -> torch.Tensor:
     from .h3_ascendc_attention_950 import _load_ext
 
     B, H, _, D = q_use.shape
     nbq = (L + 127) // 128
     nbv = (L + 511) // 512
-    prot_tok = max(int(prefix_len), 0) + max(int(extra_prefix), 0)
-    pref_q = min(nbq, (prot_tok + 127) // 128)
-    pref_v = min(nbv, max(1, (prot_tok + 511) // 512))
-    min_keep = min(nbv, pref_v + 2 * max(local_radius, 0) + 1)
-    k_keep = min(nbv, max(min_keep, int(round((1.0 - sparsity) * nbv))))
+    dense_q, dense_v, k_keep = _resolve_bsa_budget(
+        L, nbq, nbv, prefix_len, extra_prefix, local_radius, sparsity, protected_spans=protected_spans
+    )
 
     ext = _load_ext("h3_fa_m43_bsa_ext", "m43_bsa_hif8")
     cores = int(os.environ.get("XGEN_950_H3_ATTN_CORES", "32"))
@@ -212,36 +284,41 @@ def _run_m43_bsa_512(
         k_blk512 = k_b4.view(B, H, nbv, 4, D).mean(dim=3)
 
         scores = torch.matmul(q_blk128, k_blk512.transpose(-1, -2))
-        bias, all_v = _get_bsa512_bias_and_arange(nbq, nbv, pref_q, pref_v, local_radius, q_use.device, scores.dtype)
+        bias, all_v, dense_q_idx = _get_bsa512_bias_and_arange(
+            nbq, nbv, dense_q, dense_v, local_radius, q_use.device, scores.dtype
+        )
         scores.add_(bias)
 
         _, topk_idx = torch.topk(scores, k=k_keep, dim=-1, largest=True, sorted=False)
         topk_i32 = topk_idx.to(torch.int32)
 
-        if pref_q > 0 and pref_q < nbq:
-            # Prefix [text|ref|audio] Q-blocks attend 100% DENSELY to all nbv KV blocks!
+        n_dense_q = len(dense_q)
+        if 0 < n_dense_q < nbq:
+            # Protected control/audio Q-blocks attend 100% DENSELY to all nbv KV blocks!
             # No torch.sort needed: Ascend C M4.3-BSA online softmax is permutation-invariant (max_diff<=0.006)!
-            bkey = (B, H, nbq, nbv, pref_q, k_keep, str(q_use.device))
-            cached_buf = _BSA512_BUF_CACHE.get(bkey)
-            if cached_buf is None:
-                bsa_idx_buf = torch.empty((B, H, nbq, nbv), dtype=torch.int32, device=q_use.device)
-                bsa_idx_buf[:, :, :pref_q, :] = all_v
-                bsa_cnt_buf = torch.full((B, H, nbq), k_keep, dtype=torch.int32, device=q_use.device)
-                bsa_cnt_buf[:, :, :pref_q] = nbv
-                cached_buf = (bsa_idx_buf, bsa_cnt_buf)
-                _BSA512_BUF_CACHE[bkey] = cached_buf
-            bsa_idx = cached_buf[0].clone()
-            bsa_idx[:, :, pref_q:, :k_keep] = topk_i32[:, :, pref_q:, :]
-            bsa_cnt = cached_buf[1]
+            ckey = (B, H, nbq, nbv, dense_q, k_keep, str(q_use.device))
+            bsa_cnt = _BSA512_BUF_CACHE.get(ckey)
+            if bsa_cnt is None:
+                bsa_cnt = torch.full((B, H, nbq), k_keep, dtype=torch.int32, device=q_use.device)
+                if dense_q_idx is None:
+                    bsa_cnt[:, :, :n_dense_q] = nbv
+                else:
+                    bsa_cnt[:, :, dense_q_idx] = nbv
+                _BSA512_BUF_CACHE[ckey] = bsa_cnt
+            bsa_idx = torch.empty((B, H, nbq, nbv), dtype=torch.int32, device=q_use.device)
+            if dense_q_idx is None:
+                bsa_idx[:, :, :n_dense_q, :] = all_v
+                bsa_idx[:, :, n_dense_q:, :k_keep] = topk_i32[:, :, n_dense_q:, :]
+            else:
+                bsa_idx[:, :, :, :k_keep] = topk_i32
+                bsa_idx[:, :, dense_q_idx, :] = all_v
         else:
             bsa_idx = topk_i32.contiguous()
-            bkey = (B, H, nbq, k_keep, 0, k_keep, str(q_use.device))
-            cached_buf = _BSA512_BUF_CACHE.get(bkey)
-            if cached_buf is None:
-                bsa_cnt_buf = torch.full((B, H, nbq), k_keep, dtype=torch.int32, device=q_use.device)
-                cached_buf = (bsa_cnt_buf, bsa_cnt_buf)
-                _BSA512_BUF_CACHE[bkey] = cached_buf
-            bsa_cnt = cached_buf[1]
+            ckey = (B, H, nbq, k_keep, (), k_keep, str(q_use.device))
+            bsa_cnt = _BSA512_BUF_CACHE.get(ckey)
+            if bsa_cnt is None:
+                bsa_cnt = torch.full((B, H, nbq), k_keep, dtype=torch.int32, device=q_use.device)
+                _BSA512_BUF_CACHE[ckey] = bsa_cnt
 
         if mask_reuse > 1 and t_idx >= skip_steps:
             _BSA512_STEP_CACHE[mkey] = (t_idx, bsa_idx, bsa_cnt)
@@ -315,7 +392,10 @@ def npu950_block_sparse_attention_fast(
     # Step 2: Native CANN 9.3 BF16 Block-Sparse Attention (128x128)
     block_size = 128
     nb = (L + block_size - 1) // block_size
+    max_prefix_ratio = float(os.environ.get("XGEN_950_BSA_MAX_PREFIX_RATIO", "0.15"))
     prefix_blocks = min(nb, (max(int(prefix_len), 0) + max(extra_prefix, 0) + block_size - 1) // block_size)
+    if max_prefix_ratio > 0.0:
+        prefix_blocks = min(prefix_blocks, max(1, int(math.floor(max_prefix_ratio * nb))))
     min_keep = min(nb, prefix_blocks + 2 * local_radius + 1)
     k_keep = min(nb, max(min_keep, int(round((1.0 - sparsity) * nb))))
     if k_keep >= nb:

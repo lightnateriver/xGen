@@ -192,7 +192,10 @@ def npu950_block_sparse_attention(
     nb = (L + block_size - 1) // block_size
     pad_l = nb * block_size - L
 
+    max_prefix_ratio = float(os.environ.get("XGEN_950_BSA_MAX_PREFIX_RATIO", "0.15"))
     prefix_blocks = min(nb, (max(int(prefix_len), 0) + max(extra_prefix, 0) + block_size - 1) // block_size)
+    if max_prefix_ratio > 0.0:
+        prefix_blocks = min(prefix_blocks, max(1, int(math.floor(max_prefix_ratio * nb))))
     min_keep = min(nb, prefix_blocks + 2 * local_radius + 1)
     k_keep = max(min_keep, int(round((1.0 - sparsity) * nb)))
     k_keep = min(nb, k_keep)

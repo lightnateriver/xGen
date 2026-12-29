@@ -88,6 +88,34 @@ def test_native_fallback_restores_weights(resident, monkeypatch):
     assert order == ["load", "offload"]
 
 
+def test_pack_direct_950_once_packs_and_is_idempotent(resident, monkeypatch):
+    quant = type("NPUInt8OnlineLinearMethod", (), {})()
+
+    def make_linear(width):
+        m = torch.nn.Module()
+        m.quant_method = quant
+        m.weight = torch.nn.Parameter(torch.empty((5376, width), dtype=torch.int8, device="meta"), requires_grad=False)
+        m.weight_scale = torch.nn.Parameter(torch.arange(width, dtype=torch.float32, device="meta"), requires_grad=False)
+        m.bias = None
+        return m
+
+    fake_npu = NS(config=NS(allow_internal_format=False), empty_cache=lambda: None)
+    monkeypatch.setattr(torch, "npu", fake_npu, raising=False)
+    monkeypatch.setitem(sys.modules, "torch_npu", NS(npu_format_cast=lambda t, fmt: t))
+
+    block = NS(attn=NS(qkv_proj=make_linear(21504)), mlp=NS(fc1=make_linear(28672)))
+    model = NS(blocks=[block])
+    state = NS(hits=Counter(), profiling=False, seconds=Counter())
+    assert resident.pack_direct_950_once(model, torch.device("meta"), state) == 1
+    assert model._xgen_950_nz_packed is True
+    assert state.hits["dit_nz_pack"] == 4
+    qkv_nz, fc1_nz = block._nz
+    assert len(qkv_nz) == 3 and fc1_nz[0].shape == (5376, 28672)
+    # Idempotent on subsequent requests
+    assert resident.pack_direct_950_once(model, torch.device("meta"), state) == 0
+    assert state.hits["dit_nz_pack"] == 4
+
+
 @pytest.mark.parametrize("variant", ["normal", "opt_out", "stream", "allgather", "lora", "explicit", "small"])
 def test_resident_scope(resident, monkeypatch, variant):
     @dataclass(frozen=True)

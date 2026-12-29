@@ -170,10 +170,13 @@ def install_vae(vae, *, fast, use_950=False):
     if not fast:
         return
     model._run_tile_tasks = _encoder_tiles(model._run_tile_tasks)
-    if vae.decode_dtype != torch.float16:
+    if not use_950 and vae.decode_dtype != torch.float16:
+        return
+    if use_950 and vae.decode_dtype not in (torch.float16, torch.bfloat16):
         return
     for module in model.decoder.modules():
-        if (not use_950 and type(module).__name__ == "Attention" and module.dim_head == 64
+        if (not use_950 and vae.decode_dtype == torch.float16
+                and type(module).__name__ == "Attention" and module.dim_head == 64
                 and not module.spatial_parallel
                 and all(isinstance(norm, nn.RMSNorm) and norm.weight is None
                         for norm in (module.norm_q, module.norm_k))):

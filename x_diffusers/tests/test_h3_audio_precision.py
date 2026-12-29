@@ -67,6 +67,17 @@ def test_audio_restores_autocast_on_decode_failure():
         assert torch.is_autocast_enabled('cpu')
 
 
+def test_audio_stays_fp32_even_if_legacy_bf16_env_set(monkeypatch):
+    monkeypatch.setenv('XGEN_950_AUDIO_VAE_BF16', '1')
+    audio = Audio()
+    precision.prepare_audio_vae(audio)
+    assert all(value.dtype == torch.float32 for value in audio.state_dict().values())
+    sample = torch.randn(2, 4, 16, dtype=torch.bfloat16)
+    with torch.autocast('cpu', dtype=torch.bfloat16):
+        out = audio.decode(sample, return_dict=False)[0]
+    assert out.dtype == torch.float32
+
+
 @pytest.mark.parametrize('parallel_encode', [False, True])
 def test_native_audio_vae_matches_fp32_reference_under_autocast(parallel_encode, monkeypatch):
     from diffusers.models.autoencoders.autoencoder_kl_minimax_h3_audio import AutoencoderKLMiniMaxH3Audio

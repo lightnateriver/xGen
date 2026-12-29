@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 import logging
+import os
 import time
 
 import torch
@@ -30,6 +31,7 @@ from .resident import (
     offload_adaln_once_950,
     pack_block,
     pack_decoder,
+    pack_direct_950_once,
     prefill,
     timed,
 )
@@ -252,9 +254,61 @@ class _Ascend950Pipeline(CompatiblePipeline):
         self._loaded_vae = set()
         self._decoder_nz = 0
         logger.info(
-            "xGen 950DT H3 profile=%s resident_mode=%s partition=%s quant_int8=%s",
-            self.profile, self._resident_mode_950, self.partition, self._xgen_950_quant_int8,
+            "xGen 950DT H3 profile=%s resident_mode=%s partition=%s quant_int8=%s pack_nz=%s",
+            self.profile, self._resident_mode_950, self.partition,
+            self._xgen_950_quant_int8, self._use_pack_nz_950(),
         )
+
+    def _use_pack_nz_950(self) -> bool:
+        env = os.environ.get("XGEN_OMNI_950_PACK_NZ", "").strip()
+        if env in ("0", "1"):
+            return env == "1"
+        return bool(self._xgen_950_pack_nz)
+
+    @staticmethod
+    def _apply_default_ref_resize_mode(sampling_params):
+        """Align default ref-image resize mode to standalone 'max' (short edge <= 2048).
+
+        No-op for <=2K references (rain 1344x768, bicycle 2560x1440); prevents 12-22 MP raw
+        photos from exploding sequence length when callers omit ``reference_resize_mode``.
+        Explicit caller overrides and ``XGEN_OMNI_REF_RESIZE_MODE=none`` are always honored.
+        """
+        mode = os.environ.get("XGEN_OMNI_REF_RESIZE_MODE", "max").strip().lower()
+        if mode not in ("max", "match", "diffusers") or sampling_params is None:
+            return
+        extra = getattr(sampling_params, "extra_args", None)
+        if extra is None:
+            try:
+                sampling_params.extra_args = {"reference_resize_mode": mode}
+            except Exception:
+                return
+        elif isinstance(extra, dict) and extra.get("reference_resize_mode") is None:
+            if "reference_resize_mode" not in extra:
+                updated = dict(extra)
+                updated["reference_resize_mode"] = mode
+                try:
+                    sampling_params.extra_args = updated
+                except Exception:
+                    extra["reference_resize_mode"] = mode
+        else:
+            return
+        state = REQUEST.get()
+        if state is not None:
+            state.hits["ref_resize_mode_default"] += 1
+
+    def forward(self, request):
+        with self._trace("forward"):
+            if self._resident_mode_950 == "direct" and self.transformer is not None:
+                offload_adaln_once_950(self.transformer, REQUEST.get())
+            self._apply_default_ref_resize_mode(getattr(request, "sampling_params", None))
+            return super(CompatiblePipeline, self).forward(request)
+
+    def prepare_encode(self, state, **kwargs):
+        with self._trace("encode"):
+            if self._resident_mode_950 == "direct" and self.transformer is not None:
+                offload_adaln_once_950(self.transformer, REQUEST.get())
+            self._apply_default_ref_resize_mode(getattr(state, "sampling", None))
+            return super(CompatiblePipeline, self).prepare_encode(state, **kwargs)
 
     @contextmanager
     def _resident_dit_layers_on_device(self, *, enabled=True):
@@ -273,7 +327,7 @@ class _Ascend950Pipeline(CompatiblePipeline):
                 state.hits["dit_upload_bytes"] += sum(t.nbytes for g in group._gpu_buffers for t in g.values())
             else:
                 state.hits["dit_reuse"] += 1
-            if self._xgen_950_quant_int8 and self._xgen_950_pack_nz:
+            if self._xgen_950_quant_int8 and self._use_pack_nz_950():
                 with timed(state, "dit_nz"), internal_format():
                     for block in self.transformer.blocks:
                         pack_block(block, self.device, state)
@@ -304,10 +358,9 @@ class _Ascend950Pipeline(CompatiblePipeline):
             return
         if name not in self._loaded_vae:
             with timed(state, name + "_load"):
-                if (name == "decoder" and video.decode_dtype == torch.float16
-                        and video._decoder_stager is not None and getattr(video.model, "use_vit_decoder", False)):
-                    self._decoder_nz = pack_decoder(video, self.device)
-                elif name == "encoder":
+                # Ascend 950 DT FP16/BF16 F.linear rejects FRACTAL_NZ (format 29);
+                # keep ViT VAE decoder weights in native ND layout (matches x_diffusers).
+                if name == "encoder":
                     video.encoder_component.load_to_device()
                 else:
                     component.load_to_device()
@@ -315,8 +368,6 @@ class _Ascend950Pipeline(CompatiblePipeline):
             state.hits[name + "_load"] += 1
         else:
             state.hits[name + "_reuse"] += 1
-        if name == "decoder":
-            state.hits["decoder_nz"] = self._decoder_nz
         with timed(state, name + "_active"):
             yield
 
@@ -334,6 +385,8 @@ class _Ascend950Pipeline(CompatiblePipeline):
         state = REQUEST.get()
         if self._resident_mode_950 == "direct" and state is not None:
             offload_adaln_once_950(self.transformer, state)
+            if self._xgen_950_quant_int8 and self._use_pack_nz_950():
+                pack_direct_950_once(self.transformer, self.device, state)
             with timed(state, "adaln_prefill"):
                 prefill(self.transformer, inputs, state)
         elif self._resident and state is not None:
@@ -357,13 +410,13 @@ class Ascend950Step1Pipeline(_Ascend950Pipeline):
     profile = "950_step1"
     _transformer_cls = XGen950Step1DiT
     _xgen_950_quant_int8 = True
-    _xgen_950_pack_nz = False
+    _xgen_950_pack_nz = True
 
 
 class Ascend950Step5a3Pipeline(_Ascend950Pipeline):
-    """Ascend 950 DT Step5a3_adaln_int8: Step1 + HiF8 M4.3 BSA (sp=0.70, skip=2, end=16)."""
+    """Ascend 950 DT Step5a3_adaln_int8: Step1 + INT8 NZ + HiF8 M4.3 BSA (sp=0.70, skip=2, end=16)."""
 
     profile = "950_step5a3"
     _transformer_cls = XGen950Step5a3DiT
     _xgen_950_quant_int8 = True
-    _xgen_950_pack_nz = False
+    _xgen_950_pack_nz = True

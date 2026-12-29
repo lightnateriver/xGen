@@ -198,6 +198,50 @@ def pack_block(block, device, state):
     state.hits["dit_nz_pack"] += 4
 
 
+def pack_direct_950_once(model, device, state):
+    """Prepack INT8 QKV & FC1 weights to FRACTAL_NZ once in 950DT direct residency mode.
+
+    Moves the redundant ND copies on NPU to CPU RAM block-by-block so peak HBM stays flat
+    while keeping ``native_weights()`` fallback intact for non-SP8 paths.
+    """
+    if getattr(model, "_xgen_950_nz_packed", False):
+        return 0
+    packed_blocks = 0
+    with timed(state, "dit_nz"), internal_format():
+        for block in model.blocks:
+            qkv, up = block.attn.qkv_proj, block.mlp.fc1
+            if (type(getattr(qkv, "quant_method", None)).__name__ not in INT8_METHODS
+                    or type(getattr(up, "quant_method", None)).__name__ not in INT8_METHODS
+                    or qkv.weight.shape != (5376, 21504)
+                    or up.weight.shape != (5376, 28672)
+                    or qkv.weight.dtype != torch.int8
+                    or up.weight.dtype != torch.int8
+                    or qkv.bias is not None
+                    or up.bias is not None
+                    or hasattr(qkv, "base_layer")
+                    or hasattr(up, "base_layer")):
+                continue
+            pack_block(block, device, state)
+            # Offload redundant ND copies off NPU to CPU RAM to avoid 13.4 GiB duplicate HBM.
+            moved_nd = False
+            for linear in (qkv, up):
+                if linear.weight.device.type == "npu":
+                    linear.to("cpu")
+                    moved_nd = True
+            if moved_nd:
+                block._nz_signature = (
+                    device,
+                    *(_version(t) for m in (qkv, up) for t in (m.weight, m.weight_scale)),
+                )
+            packed_blocks += 1
+    if packed_blocks:
+        if torch.device(device).type == "npu":
+            torch.npu.empty_cache()
+        LOG.info("xGen 950DT direct mode packed %d INT8 blocks to FRACTAL_NZ (ND masters on CPU)", packed_blocks)
+    model._xgen_950_nz_packed = True
+    return packed_blocks
+
+
 @contextmanager
 def native_weights(block, device):
     """A non-SP8 forward still needs Omni's original combined projection."""

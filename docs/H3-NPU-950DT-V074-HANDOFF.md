@@ -16,9 +16,11 @@
 | **独立 xGen**（稠密 8-bit 推荐） | `Step1_adaln_int8` | `bash tools/h3_sp8/xgen_950.sh Step1_adaln_int8 <case_id>` | INT8 GEMM + HiF8 M4.3 融合 Ascend C FA + 950DT Triton 融合（Mod V2 / CrossBlk / QK-RoPE / SwiGLU / SharedQKV）+ AdaLN 表 + **`--h3_final_adaln int8`** |
 | **独立 xGen**（极致性能） | `Step5a3_adaln_int8` | `bash tools/h3_sp8/xgen_950.sh Step5a3_adaln_int8 <case_id>` | `Step1` + INT8 NZ + HiF8 M4.3 块稀疏注意力（`sp=0.70, skip=2, end=16, prefix_extra=1024, mask_reuse=2`）+ **`--h3_final_adaln int8`** |
 | **原生 vLLM-Omni**（无源码改动） | `bf16` / `int8` | `bash tools/h3_sp8/omni_950_native.sh [bf16\|int8] [fl2va\|ref2va]` | 关闭插件（`XGEN_OMNI_ENABLE=0`），通过配置最大化 8 卡并行（BF16 用 `USP8 + DLO`，INT8 用 `USP8` 全常驻） |
-| **vLLM-Omni + xGen 插件**（无损加速） | `S0_base` (`950_s0_base`) | `bash tools/h3_sp8/omni_950_xgen.sh S0_base [fl2va\|ref2va]` | **保留 Omni BF16 DiT 计算精度** + xGen 950DT 无损融合（Mod V2 / CrossBlk / QK-RoPE / M1 位一致 BF16 FA / 配对批处理 VAE / 50 层全常驻 + 惰性 AdaLN CPU 卸载） |
-| **vLLM-Omni + xGen 插件**（稠密 8-bit） | `Step1_adaln_int8` (`950_step1`) | `bash tools/h3_sp8/omni_950_xgen.sh Step1_adaln_int8 [fl2va\|ref2va]` | INT8 GEMM + HiF8 M4.3 融合 FA + 950DT Triton 融合 + 2 GiB AdaLN 缓存 + Omni 原生 W8A8 末层 AdaLN |
-| **vLLM-Omni + xGen 插件**（极致性能） | `Step5a3_adaln_int8` (`950_step5a3`) | `bash tools/h3_sp8/omni_950_xgen.sh Step5a3_adaln_int8 [fl2va\|ref2va]` | `950_step1` + HiF8 M4.3 块稀疏注意力（`sp=0.70, skip=2, end=16, prefix_extra=1024, mask_reuse=2`） |
+| **vLLM-Omni + xGen 插件**（无损加速） | `S0_base` (`950_s0_base`) | `bash tools/h3_sp8/omni_950_xgen.sh S0_base [fl2va\|ref2va]` | **保留 Omni BF16 DiT 计算精度** + xGen 950DT 无损融合（Mod V2 / CrossBlk / QK-RoPE / PHAA SP8 通信计算重叠 / M1 位一致 BF16 FA / 配对批处理 VAE / 50 层全常驻 + 惰性 AdaLN CPU 卸载） |
+| **vLLM-Omni + xGen 插件**（稠密 8-bit） | `Step1_adaln_int8` (`950_step1`) | `bash tools/h3_sp8/omni_950_xgen.sh Step1_adaln_int8 [fl2va\|ref2va]` | INT8 GEMM（`FRACTAL_NZ` 预打包）+ PHAA SP8 重叠 + HiF8 M4.3 融合 FA + 950DT Triton 融合 + 2 GiB AdaLN 缓存 + Omni 原生 W8A8 末层 AdaLN |
+| **vLLM-Omni + xGen 插件**（极致性能） | `Step5a3_adaln_int8` (`950_step5a3`) | `bash tools/h3_sp8/omni_950_xgen.sh Step5a3_adaln_int8 [fl2va\|ref2va]` | `950_step1` + HiF8 M4.3 块稀疏注意力（`sp=0.70, skip=2, end=16, mask_reuse=2`，紧凑 text/audio 保护段避免多参考图 Top-K 饥饿） |
+
+> **全硬件 Audio VAE FP32 策略**：MiniMax-H3 的 DAC/BigVGAN Audio VAE 在**所有硬件平台（Ascend 910B3、Ascend 950 DT、CUDA）与全部后端（独立 xGen 与 vLLM-Omni）均严格保持 FP32**，不随 DiT 降精度，确保人声/口播音色与相位零损伤。
 
 > **为什么非 BF16 模式必须开启 `--h3_final_adaln int8`？**
 > MiniMax-H3 `final_layer` 的 BF16 `scale` 均值为强负值（`mean(1+scale) ≈ 0.15–0.19`），W8A8 主干配合 BF16 末层表会产生约 `5–10%` 的整体色彩饱和度与暗部对比度下滑；开启 `--h3_final_adaln int8` 后，W8A8 末层投影将有效调制幅度提升至原版对齐水平（`CIELAB C*` / `HSV Sat` / `L_std` 恢复至 `~1.03–1.08×`，人眼观感与 `S0_base` 一致且几乎零耗时开销）。vLLM-Omni INT8 路径天然对 `final_layer.adaln_proj.linear` 做 W8A8 量化，无需额外参数即可与独立 xGen 保持一致。
@@ -175,7 +177,7 @@ bash tools/h3_sp8/omni_950_xgen.sh Step5a3_adaln_int8 ref2va
 服务就绪后（`curl -fsS http://127.0.0.1:$H3_PORT/health` 返回 200），通过标准 `POST /v1/videos/sync` 发送 multipart 请求（1-step 预热 + 20-step 正式）：
 - `t2va`：`extra_params={"task":"t2va","duration":5,"audio_flow_shift":3.0,"sampler":"euler","preencode_mp4":true,"video_codec_options":{"preset":"ultrafast","crf":"18","threads":"0"}}`，不上传文件；
 - `i2va`（FL2VA）：`extra_params` 中 `"task":"fl2va"`，上传单字段 `input_reference=@ref01.png`；
-- `r2va_1img` / `r2va_5img`：`extra_params` 中 `"task":"ref2va"`，上传多字段 `input_references=@ref01.png ...`。
+- `r2va_1img` / `r2va_5img`：`extra_params` 中 `"task":"ref2va"`，上传多字段 `input_references=@ref01.png ...`；建议显式传 `"reference_resize_mode":"max"` 与独立版对齐（950DT 插件默认在请求未指定时自动补齐 `reference_resize_mode="max"`，对短边 `≤2048` 的参考图零改动，同时防止 12–22 MP 超高分原图导致序列暴涨；如需强制禁用可设 `XGEN_OMNI_REF_RESIZE_MODE=none`）。
 
 ---
 
@@ -227,9 +229,9 @@ PYTHONPATH=x_base:x_diffusers:x_vllm_omni python3 -m unittest discover -s tools/
 
 | 档位 | `XGEN_H3` 预期每卡命中（20 步） | 异常信号与排查 |
 |---|---|---|
-| `950_s0_base` | `950_bf16_blocks: 1000`、`fa_950_bf16: 1000`、`paired_decode: 1`、`vae_swiglu: 252/504/756`、`0` 个 `native_*` | 若出现 `fa_950_sdpa`，检查 `XGEN_950_H3_ATTN_SO_DIR` 或 wheel 是否内嵌 `h3_fa_bf16_ext*.so` |
-| `950_step1` | `950_step1_blocks: 1000`、`fa_950_m43: 1000`、`paired_decode: 1`、`0` 个 `native_*` | 若出现 `native_linear_method`，确认启动命令已带 `--diffusion-quantization-config '{"transformer":{"method":"int8"}}'` |
-| `950_step5a3` | `950_step5a3_blocks: 1000`、`fa_950_m43: 300`（步 0,1,16–19）、`fa_950_bsa: 700`（步 2–15）、`paired_decode: 1`、`0` 个 `native_*` | 若 `adaln_cache_bytes` 卡在 `256 MiB` 导致耗时突增，确认安装了 `0.7.4` 插件（默认 2 GiB 缓存预算） |
+| `950_s0_base` | `950_bf16_blocks: 1000`、`phaa_950_blocks: 1000`、`fa_950_bf16: 7000`（7 PHAA chunk/块）、`paired_decode: 1`、`vae_swiglu: 252/504/756`、`0` 个 `native_*` | 若出现 `fa_950_sdpa`，检查 `XGEN_950_H3_ATTN_SO_DIR` 或 wheel 是否内嵌 `h3_fa_bf16_ext*.so` |
+| `950_step1` | `950_step1_blocks: 1000`、`nz_blocks: 1000`、`phaa_950_blocks: 1000`、`fa_950_m43: 7000`、`paired_decode: 1`、`0` 个 `native_*` | 若出现 `native_linear_method`，确认启动命令已带 `--diffusion-quantization-config '{"transformer":{"method":"int8"}}'` |
+| `950_step5a3` | `950_step5a3_blocks: 1000`、`nz_blocks: 1000`、`phaa_950_blocks: 1000`、`fa_950_m43: 2100`（步 0,1,16–19）、`fa_950_bsa: 4900`（步 2–15）、`paired_decode: 1`、`0` 个 `native_*` | 若 `adaln_cache_bytes` 卡在 `256 MiB` 导致耗时突增，确认安装了 `0.7.4` 插件（默认 2 GiB 缓存预算）；可用 `XGEN_950_OMNI_PHAA_CHUNKS=1` 对比单次 All-to-All |
 
 ### 3. 常见故障速查
 
@@ -239,4 +241,6 @@ PYTHONPATH=x_base:x_diffusers:x_vllm_omni python3 -m unittest discover -s tools/
 | `aclrtMallocHostWithCfg` 报 `EL0004` OOM | BF16 模式误加了 `--enable-distributed-layerwise-offload --dlo-no-use-allgather`；改用 `omni_950_xgen.sh`（无 DLO）或 `omni_950_native.sh bf16`（默认 allgather DLO） |
 | 独立版 `--warmup_steps 1` 报步数与 AdaLN 表不匹配 | 设置 `export H3_ADALN_ALLOW_WARMUP_1STEP=1`（`infer_minimax_h3_npu_950.sh` 在 `H3_WARMUP_STEPS=1` 时自动设置） |
 | 色彩发灰、饱和度下降 | 检查独立版非 BF16 档位是否漏传 `--adaln_cache_file` 与 `--h3_final_adaln int8`，并用 `h3_quant_audit.py` 核查 `CIELAB C*` / `HSV Sat` / `L_std` |
+| 多参考图/参考视频下 `Step5a3` 画面闪烁或熔融 | 确认使用 V0.7.4 最新 `bsa_fast_950.py` 与 `dit_950.py`（默认启用紧凑 text/audio 保护段与 `XGEN_950_BSA_MAX_PREFIX_RATIO=0.15`，避免超大视觉参考段把视频 Top-K 预算挤占归零） |
+| 950 DT ViT VAE 报 `matmul got not support format (30, 29)` | 950 DT 上 FP16/BF16 `F.linear` 仅支持原生 ND 格式，严禁对 950 DT 视频 VAE 解码器调用 910B3 的 `pack_decoder`（`FRACTAL_NZ` 仅用于 INT8 DiT `npu_quant_matmul`）；PHAA 显存由 `XGEN_950_PHAA_MAX_INFLIGHT=2` 自动限流，长参考视频峰值显存稳定在 `43–48 GiB / 96 GiB` |
 | 服务退出后释放显存 | 停止 `vllm serve` 后执行 `npu-smi info` 确认 8 卡均显示 `No running processes found in NPU` |

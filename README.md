@@ -18,17 +18,17 @@ xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令�
 |---|---|---|---|
 | **`S0_base`** | `xgen_950.sh S0_base` | `omni_950_xgen.sh S0_base` (`950_s0_base`) | 纯 BF16 DiT + BF16 Attention（独立版用 `--h3_final_adaln bf16` 作为精度真值基准；Omni 插件保留 Omni BF16 DiT 计算精度，同时启用 950 DT 无损 Triton 融合、M1 位一致 BF16 FA、50 层常驻与配对批处理 VAE） |
 | **`Step1_adaln_int8`**（推荐） | `xgen_950.sh Step1_adaln_int8` | `omni_950_xgen.sh Step1_adaln_int8` (`950_step1`) | 稠密 W8A8 INT8 GEMM + Ascend C HiF8 M4.3 融合 FA + 950 DT Triton 融合（Mod V2 / CrossBlk / QK-RoPE / `npu_swiglu` / SharedQKV）+ 21 点 AdaLN 缓存 + **`--h3_final_adaln int8`**（修复非 BF16 下色彩饱和度与暗部对比度下滑；Omni INT8 原生对末层 AdaLN 做 W8A8） |
-| **`Step5a3_adaln_int8`**（极致速度） | `xgen_950.sh Step5a3_adaln_int8` | `omni_950_xgen.sh Step5a3_adaln_int8` (`950_step5a3`) | `Step1` + INT8 NZ（独立版）+ Ascend C HiF8 M4.3 块稀疏注意力（`sp=0.70`，首 2 步 `0..1` 与末 4 步 `16..19` 保持稠密 M4.3，`prefix_extra=1024`，`mask_reuse=2`）+ **`--h3_final_adaln int8`** |
+| **`Step5a3_adaln_int8`**（极致速度） | `xgen_950.sh Step5a3_adaln_int8` | `omni_950_xgen.sh Step5a3_adaln_int8` (`950_step5a3`) | `Step1` + INT8 `FRACTAL_NZ` 预打包 + Ascend C HiF8 M4.3 块稀疏注意力（`sp=0.70`，首 2 步 `0..1` 与末 4 步 `16..19` 保持稠密 M4.3，`mask_reuse=2`，紧凑 text/audio 保护段避免多参考图/参考视频 Top-K 饥饿）+ **`--h3_final_adaln int8`** |
 
 ### xGen 950 DT 优化特性 vs 原生 vLLM-Omni 对照
 
 | 优化维度 | 原生 vLLM-Omni（0.35rc2，零源码改动） | vLLM-Omni + xGen 插件（V0.7.4） | 独立 xGen（V0.7.4） |
 |---|---|---|---|
-| **DiT Attention** | BF16 `FLASH_ATTN`（CANN 原生） | `S0_base`: Ascend C M1 位一致 BF16 FA；`Step1`: Ascend C HiF8 M4.3 融合 FA；`Step5a3`: HiF8 M4.3 块稀疏 NZ-512（70% 稀疏步 2..15 + 稠密首尾步） | 同插件三档 Ascend C 算子，外加 PHAA7 与设备侧同步优化 |
-| **DiT 逐元素融合** | 分离算子（Residual / RMSNorm / AdaLN / Quant / RoPE） | 950 DT UB 常驻 64-AIV Triton 融合（Mod V2 + 跨块 Cross-Block 残差融合 + 融合动态 INT8 量化 + 融合 QK-RMSNorm/RoPE + `npu_swiglu`） | 同插件，另加共享 QKV / 音频 VAE BF16 与条件重叠 |
-| **SP8 通信与并行** | USP8（BF16 需 DLO allgather；INT8 无 DLO） | 单集合 `all_to_all_single` 融合 QKV 交换 + 50 层全常驻（关闭 DLO，惰性将 26 GiB 宽 `adaln_proj` 卸载至普通 CPU 内存） | SP8 + PHAA7 + 文本 TP8 + 全组件 96 GiB 常驻 |
+| **DiT Attention** | BF16 `FLASH_ATTN`（CANN 原生） | `S0_base`: Ascend C M1 位一致 BF16 FA；`Step1`: Ascend C HiF8 M4.3 融合 FA；`Step5a3`: HiF8 M4.3 块稀疏 NZ-512（70% 稀疏步 2..15 + 稠密首尾步 + 紧凑 text/audio 保护段防多图 Top-K 饥饿） | 同插件三档 Ascend C 算子，外加 PHAA7 与设备侧同步优化 |
+| **DiT 逐元素融合与精度** | 分离算子（Residual / RMSNorm / AdaLN / Quant / RoPE） | 950 DT UB 常驻 64-AIV Triton 融合（Mod V2 + 跨块 Cross-Block 残差融合 + 融合动态 INT8 量化 + 融合 QK-RMSNorm/RoPE + `npu_swiglu`）+ 直接常驻 INT8 `FRACTAL_NZ` 预打包；**Audio VAE 全硬件严格 FP32** | 同插件，另加共享 QKV 与条件重叠；**Audio VAE 全硬件严格 FP32** |
+| **SP8 通信与常驻内存** | USP8（BF16 需 DLO allgather；INT8 无 DLO） | PHAA SP8 通信计算重叠（默认 7 chunk + 按需缓冲 + 2-block 步调围栏）+ 50 层全常驻（关闭 DLO，请求入口提前卸载 26 GiB 宽 `adaln_proj` 至 CPU 内存）+ 默认对齐 `reference_resize_mode="max"` | SP8 + PHAA7 + 文本 TP8 + 全组件 96 GiB 常驻 |
 | **AdaLN 缓存与末层精度** | 运行时 256 MiB 缓存；INT8 原生量化末层 AdaLN | 插件自动将 AdaLN 缓存扩至 2 GiB（消除 3 时间步 `i2va`/`ref2va` LRU 抖动）并精确预计算；保留 Omni 原生 W8A8 末层 AdaLN | 21 点离线 AdaLN 表 + 非 BF16 默认开启 `--h3_final_adaln int8`（对齐色彩影调） |
-| **视频 VAE 解码** | 8 卡 tile 并行（逐 tile 调度） | 成对时间分块 + 4-tile 批处理 + `vae_swiglu`（保持 Omni MP4 封装） | 同批处理 tile + 流式 MP4（`ultrafast CRF 18`） |
+| **视频 / 音频 VAE** | 8 卡 tile 并行（逐 tile 调度） | 成对时间分块 + 4-tile 批处理 + FP16/BF16 `vae_swiglu`（950 DT 保持 ViT 解码器原生 ND 布局；Audio VAE 严格 FP32；保持 Omni MP4 封装） | 同批处理 tile + ND 解码 + FP32 Audio VAE + 流式 MP4（`ultrafast CRF 18`） |
 
 ### 8 × Ascend 950 DT 八路全量性能对照（单位：秒）
 

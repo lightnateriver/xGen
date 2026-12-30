@@ -784,7 +784,10 @@ class LocalSpan:
             start = sum(splits[:rank])
             length = splits[rank]
             return cls(start, length, max(0, min(length, total - start)))
-        if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers == 8:
+        if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers in (4, 8):
+            # The quantized-A2A / INT8-PV kernels need a 128-aligned local sequence
+            # (128-block scale packing) and S_padded % 256 == 0, so derive the
+            # alignment from the rank count instead of the SP8-only constant.
             align = peers * 256
             padded_total = ((total + align - 1) // align) * align
             length = padded_total // peers
@@ -842,7 +845,7 @@ def prepare_local(model, video, audio, text, positions, text_indices, video_indi
     if peers > 1:
         _splits = _parse_sp8_sq_splits(len(positions), peers)
         model._h3_sp8_sq_splits = _splits
-        if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers == 8:
+        if os.environ.get("H3_QUANT_A2A", "0") == "1" and peers in (4, 8):
             _pad = (sum(_splits) if _splits is not None else span.length * peers) - len(positions)
             from x_base.sequence_parallelism.padding import get_pad_manager, PAD_DICT
             PAD_DICT["mmh3_seq"] = _pad
@@ -2311,7 +2314,7 @@ class AscendMiniMaxH3AttnProcessor(SP8Attention):
         if (os.environ.get("H3_QUANT_A2A_PIPE", "0") == "1"
                 and os.environ.get("H3_QUANTA2A_FUSED_OPS", "0") == "1"
                 and os.environ.get("H3_QUANT_A2A", "0") == "1"
-                and sp_size == 8 and is_phaa_enabled()
+                and sp_size in (4, 8) and is_phaa_enabled()
                 and attention_manager.is_vc_attention
                 and attention_mask is None
                 and getattr(attn, "_h3_attention_backend", None) is None
@@ -2387,7 +2390,7 @@ class AscendMiniMaxH3AttnProcessor(SP8Attention):
         sp_size = parallel_manager.sp_size if parallel_manager is not None else 1
         if (os.environ.get("H3_QUANTA2A_FUSED_OPS", "0") == "1"
                 and os.environ.get("H3_QUANT_A2A", "0") == "1"
-                and sp_size == 8 and is_phaa_enabled()
+                and sp_size in (4, 8) and is_phaa_enabled()
                 and attention_manager.is_vc_attention
                 and attention_mask is None
                 and getattr(attn, "_h3_attention_backend", None) is None
@@ -2533,19 +2536,25 @@ class AscendMiniMaxH3AttnProcessor(SP8Attention):
 
         split_spec = os.environ.get("H3_QUANT_A2A_SPLIT", "").strip()
         split_chunks = None
-        if split_spec and use_qk_v2 and sp_size == 8:
+        if split_spec and use_qk_v2 and sp_size in (4, 8):
             _sp = [int(x) for x in split_spec.split(",") if x.strip()]
-            if len(_sp) in (2, 3) and all(c > 0 for c in _sp) and sum(_sp) == P:
-                split_chunks = tuple(_sp)
+            if len(_sp) in (2, 3) and all(c > 0 for c in _sp):
+                # The frozen spec (2,3,2) is the SP8 split of the P = 56 // 8 = 7
+                # local heads.  Keep the same proportions for a rank layout with a
+                # different P (SP4: 14 heads -> 4,6,4) instead of dropping the
+                # head-chunked pipeline entirely.
+                scale = P // sum(_sp) if sum(_sp) > 0 and P % sum(_sp) == 0 else 0
+                if scale >= 1:
+                    split_chunks = tuple(c * scale for c in _sp)
 
-        if (split_chunks is not None or sq_splits is not None) and use_qk_v2 and sp_size == 8:
+        if (split_chunks is not None or sq_splits is not None) and use_qk_v2 and sp_size in (4, 8):
             from x_base.operator.vc_attention import is_vc_int8pv_ready
 
             return self.run_sp8(
                 attn, x_q, x_s, x_shape, cos, sin, sp_group, pad=pad,
                 sq_splits=sq_splits, split_chunks=split_chunks,
                 step=getattr(model, "_h3_step_idx", 0), quant_matmul=quant_matmul,
-                int8pv_ready=is_vc_int8pv_ready,
+                int8pv_ready=is_vc_int8pv_ready, sp_size=sp_size,
             )
 
         S_padded = sp_size * Sq
@@ -2977,7 +2986,12 @@ def _split_sequence_for_sp(
         return None, None, hidden_states, rotary_emb, adaln_indices, attention_mask
 
     sp_group = parallel_manager.sp_group
-    if os.environ.get("H3_QUANT_A2A", "0") == "1" and parallel_manager.sp_size == 8:
+    # The quantized-A2A kernels need S_padded % (sp_size * 256) == 0 so that each
+    # rank's Sq is 256-aligned (128-block scale packing, INT8-PV 4096-token
+    # sections).  Derive the alignment from the actual SP size instead of the
+    # SP8-only constant.
+    if (os.environ.get("H3_QUANT_A2A", "0") == "1"
+            and parallel_manager.sp_size in (4, 8)):
         _align = parallel_manager.sp_size * 256
         _pad = (_align - (hidden_states.shape[1] % _align)) % _align
         from x_base.sequence_parallelism.padding import get_pad_manager, PAD_DICT

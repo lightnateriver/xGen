@@ -71,12 +71,14 @@ class SP8Attention:
     def run_sp8(
         self, attn, x_q, x_s, x_shape, cos, sin, sp_group, *,
         pad, sq_splits, split_chunks, step, quant_matmul, int8pv_ready,
-        options=os.environ, hits=None,
+        options=os.environ, hits=None, sp_size=8,
     ):
         import torch_npu
 
         B, Sq, _ = x_shape
-        H, D, sp_size = 56, 128, 8
+        # sp_size is the caller's rank count (SP8 historically, SP4 after the
+        # head-cache port); every shape below is derived from it.
+        H, D = 56, 128
         P = H // sp_size
         sp_rank = dist.get_rank(sp_group)
         is_uneven = sq_splits is not None

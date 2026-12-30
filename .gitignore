@@ -25,3 +25,7 @@ logs/
 !experimental/h3_attn_a5/logs/**
 experimental/h3_attn_a5/**/build/
 experimental/h3_attn_a5/**/*.so
+
+# Runtime artefacts
+kernel_meta/
+fusion_result.json

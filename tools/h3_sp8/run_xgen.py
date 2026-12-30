@@ -1,4 +1,11 @@
-"""Keep a single InferenceManager alive across warm and measured requests."""
+"""Keep a single InferenceManager alive across warm and measured requests.
+
+Runs on any supported SP group size (1/2/4/8). The rank count comes from
+``WORLD_SIZE`` (set by torchrun), and ``--sp`` / ``--text_encoder_tp`` /
+``--phaa_num`` are derived from it so one driver serves both the 8-card B3 entry
+and the 4-card SP4 entry.
+"""
+import json
 import os
 import sys
 import time
@@ -11,6 +18,30 @@ from vc_attention import load_ascend_expcast
 from x_diffusers import InferenceManager, init_env, parse_args
 
 from cases import DIMENSIONS, FPS, FRAMES, SEED, STEPS, prepare, record, schedule, sources
+
+HEADS = 56  # MiniMax-H3 Base (Ref2VA) attention heads; must split across the SP group
+
+
+def world_size():
+    """Actual rank count, cross-checked against the launcher's hint."""
+    actual = os.environ.get("WORLD_SIZE")
+    hint = os.environ.get("H3_NPUS") or os.environ.get("N_NPUS")
+    if actual:
+        value = int(actual)
+        if hint and int(hint) != value:
+            raise SystemExit(f"WORLD_SIZE={value} disagrees with H3_NPUS={hint}")
+        return value
+    return int(hint) if hint else 1
+
+
+def phaa_num(world):
+    """PHAA chunk count. Ref2VA uses 7 at SP8; keep it unless overridden, but never
+    exceed the local head count (one head per chunk is the floor)."""
+    value = int(os.environ.get("H3_PHAA_NUM", "7"))
+    local_heads = HEADS // world
+    if not 1 <= value <= local_heads:
+        raise SystemExit(f"H3_PHAA_NUM={value} is outside 1..{local_heads} for SP{world}")
+    return value
 
 
 def align_reference_video():
@@ -31,10 +62,17 @@ def align_reference_video():
 def main():
     recipe, case, repeats = sys.argv[1:]
     folder, out = Path(os.environ["H3_INPUTS"]), Path(os.environ["H3_RUN"])
+    world = world_size()
+    phaa = phaa_num(world)
     if case in ("all", "video5"):
         align_reference_video()
     if int(os.environ["RANK"]) == 0:
         prompt = prepare(folder, case, out)
+        (out / "run.json").write_text(json.dumps({
+            "world_size": world, "sp": world, "text_encoder_tp": world,
+            "phaa_num": phaa, "recipe": recipe, "sample": case, "repeats": int(repeats),
+            "atten": "vc", "steps": STEPS, "frames": FRAMES[case],
+        }, indent=2), encoding="utf-8")
     else:
         prompt = (folder / "prompt.txt").read_text(encoding="utf-8").strip()
     manager = None
@@ -47,7 +85,8 @@ def main():
             "--width", str(DIMENSIONS[0]), "--height", str(DIMENSIONS[1]), "--frames", str(FRAMES[key]),
             "--save_fps", str(FPS), "--num_inference_steps", str(STEPS), "--seed", str(SEED),
             "--dtype", "bf16", "--matmul_quant", "int8", "--atten", "vc", "--h3-opts", "all",
-            "--rope_fused", "--sp", "8", "--text_encoder_tp", "8", "--phaa_num", "7",
+            "--rope_fused", "--sp", str(world), "--text_encoder_tp", str(world),
+            "--phaa_num", str(phaa),
             "--h3_dit_residency", "resident", "--h3_refiner_ff_chunk_size", "0",
             "--h3_vae_backend", "tiles", "--vae_matmul_quant", "none", "--h3_keep_steps", "100",
             "--reference_paths", *map(str, sources(folder, key)), "--h3_reference_image_resize_mode", "max",
@@ -78,6 +117,7 @@ def main():
         if dist.get_rank() == 0:
             record(out, name, case=key, warmup=warm, recipe=recipe, frames=FRAMES[key],
                    final_adaln=args.h3_final_adaln, noise_mode=args.h3_noise_mode,
+                   world_size=world, phaa_num=phaa,
                    seconds=cost, wall_seconds=wall,
                    peak_allocated_gib=peak.item())
 

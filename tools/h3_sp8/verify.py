@@ -17,8 +17,24 @@ EXPECTED = {
 }
 
 
-def check_ranks(rows, log):
-    traces = [[] for _ in range(8)]
+def run_world(run):
+    """SP size recorded by the driver (run.json); 8 for runs from before it existed."""
+    path = run / "run.json"
+    if path.is_file():
+        try:
+            value = json.loads(path.read_text(encoding="utf-8")).get("world_size")
+        except (OSError, ValueError):
+            value = None
+        if type(value) is int and value > 0:
+            return value
+    return 8
+
+
+def check_ranks(rows, log, world=8):
+    if world != 8:
+        raise ValueError(f"Per-rank VC hit counters are calibrated for SP8 only (got SP{world}); "
+                         "use the media checks instead of --server-log")
+    traces = [[] for _ in range(world)]
     for line in log.splitlines():
         match = re.search(r"XGEN_H3 (\{.*\})", line)
         if not match:
@@ -56,7 +72,7 @@ def check_video(path, row):
                     "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"], check=True)
 
 
-def check_image5(rows, inputs, log):
+def check_image5(rows, inputs, log, world=8):
     """Require matched inputs and the full independent xGen peak measurement window."""
     if inputs.get("matches_reference") is not True or inputs.get("sha256") != reference_hashes("image5"):
         raise ValueError("image5 input hashes differ from tools/h3_sp8/inputs.sha256")
@@ -74,8 +90,11 @@ def check_image5(rows, inputs, log):
             value = row.get(key)
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"Invalid {key} at {name}")
-    for marker in (f"H3 ref2va noise mode={noise}", f"H3 final AdaLN mode={final}",
-                   "S_real=48957", "S_padded=49152", "enabled=expcast"):
+    markers = [f"H3 ref2va noise mode={noise}", f"H3 final AdaLN mode={final}", "enabled=expcast"]
+    if world == 8:
+        # Emitted by the SP8 INT8-PV fused op, which is gated on sp_size == 8.
+        markers += ["S_real=48957", "S_padded=49152"]
+    for marker in markers:
         if marker not in log:
             raise ValueError(f"Missing image5 marker: {marker}")
     if "fallback=sdpa" in log:
@@ -87,22 +106,31 @@ def check_image5(rows, inputs, log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
+    parser.add_argument("--world-size", type=int, default=0,
+                        help="SP size to verify against; defaults to run.json, else 8")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--server-log", type=Path, help="performance profile, one sequential replay only")
     mode.add_argument("--image5-benchmark", action="store_true", help="require original image5 inputs and peak 1+3")
     args = parser.parse_args()
     rows = [json.loads(s) for s in (args.run / "metrics.jsonl").read_text().splitlines()]
+    world = args.world_size or run_world(args.run)
     if args.server_log:
-        check_ranks(rows, args.server_log.read_text(errors="replace"))
-        print("Omni performance checks passed on all 8 ranks")
+        check_ranks(rows, args.server_log.read_text(errors="replace"), world)
+        print(f"Omni performance checks passed on all {world} ranks")
     else:
         log = (args.run / "run.log").read_text(errors="replace")
-        for marker in ("int8pv=True", "p7=0 kg=1", "p7=1 kg=32"):
-            if marker not in log:
-                raise ValueError(f"No standalone marker {marker!r}, inspect run.log and the OPP override")
-        print("Standalone VcLaser markers present")
+        if world == 8:
+            for marker in ("int8pv=True", "p7=0 kg=1", "p7=1 kg=32"):
+                if marker not in log:
+                    raise ValueError(f"No standalone marker {marker!r}, inspect run.log and the OPP override")
+            print("Standalone VcLaser markers present")
+        else:
+            # Non-SP8 runs use plain VC ExpCast: the INT8-PV fused op needs sp_size == 8.
+            if "enabled=expcast" not in log:
+                raise ValueError("Missing 'enabled=expcast'; check the VC override OPP")
+            print(f"SP{world}: VC ExpCast present (SP8 INT8-PV fused markers not expected)")
         if args.image5_benchmark:
-            check_image5(rows, json.loads((args.run / "inputs.json").read_bytes()), log)
+            check_image5(rows, json.loads((args.run / "inputs.json").read_bytes()), log, world)
     groups = {}
     for row in rows:
         if row.get("warmup"):

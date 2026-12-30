@@ -20,8 +20,11 @@ def make_fused_layout_ops(query, *, heads, head_dim, sp_size, splits, padding,
             (caps.PHAA_SP, caps.PHAA_CHUNKS, caps.PHAA_HEADS, caps.PHAA_HEAD_DIM)
             or query.ndim != 3 or query.shape[0] != 1 or query.shape[-1] != heads * head_dim):
         raise ValueError("Local PHAA kernel geometry is unsupported")
-    if layout_kernel is not None and padding not in (0, 1):
-        raise ValueError("Local PHAA layout supports zero or one padding token")
+    # pack_back zeroes every tail row, so the only requirement is that the padding
+    # stays below one rank shard (it does by construction: pad < sp_size). This is an
+    # invariant assertion; the former 0..1 limit came from a one-row zero fill.
+    if layout_kernel is not None and not 0 <= padding < sp_size:
+        raise ValueError("Local PHAA layout needs 0 <= padding < sp_size")
     B, S, width = query.shape
     chunk_heads = heads // sp_size // splits
     storage = {}

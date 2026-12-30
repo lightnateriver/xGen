@@ -17,6 +17,11 @@ from typing import Any, NamedTuple, cast
 
 import av
 
+if not hasattr(av, "VideoStream"):
+    av.VideoStream = av.video.stream.VideoStream
+if not hasattr(av, "AudioStream"):
+    av.AudioStream = av.audio.stream.AudioStream
+
 import numpy as np
 
 import logging

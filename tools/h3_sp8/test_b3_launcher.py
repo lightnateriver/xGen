@@ -8,6 +8,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3.sh"
+EXAMPLE_SP4 = ROOT / "example/diffusers/scripts/infer_minimax_h3_ref2va_npu_b3_sp4.sh"
+XGEN = ROOT / "tools/h3_sp8/xgen.sh"
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "Linux Bash launcher")
@@ -42,6 +44,12 @@ fi
 
     def launch(self, *args, ok=True):
         result = subprocess.run(["bash", str(EXAMPLE), *args], cwd=self.folder, env=self.env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return self.trace.read_text() if self.trace.is_file() else ""
+
+    def launch_sp4(self, *args, ok=True):
+        result = subprocess.run(["bash", str(EXAMPLE_SP4), *args], cwd=self.folder, env=self.env,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return self.trace.read_text() if self.trace.is_file() else ""
@@ -86,3 +94,40 @@ fi
         self.env["H3_RUN"] += "-bad"
         self.launch("performance", ok=False)
         self.assertFalse(Path(self.env["H3_RUN"]).exists())
+
+    def test_sp4_performance_launches_four_ranks(self):
+        calls = self.launch_sp4("performance")
+        self.assertIn("--nproc_per_node=4", calls)
+        self.assertIn("run_xgen.py peak image5 3", calls)
+        self.assertIn("--check-image5", calls)
+        self.assertIn("--image5-benchmark", calls)
+        self.assertNotIn("--nproc_per_node=8", calls)
+        self.assertNotIn("example/diffusers/infer.py", calls)
+
+    def test_sp8_entry_stays_eight_ranks_without_hint(self):
+        calls = self.launch("performance")
+        self.assertIn("--nproc_per_node=8", calls)
+
+    def test_xgen_driver_rank_count_is_explicit(self):
+        """N comes from H3_NPUS only: bad values fail, and matching devices are honoured."""
+        def run_xgen(**env):
+            return subprocess.run(["bash", str(XGEN), "peak", "image5", "1"], cwd=self.folder,
+                                  env={**self.env, **env}, capture_output=True, text=True, timeout=10)
+
+        self.assertEqual(run_xgen(H3_NPUS="3").returncode, 2)          # 56 heads do not split by 3
+        self.assertEqual(run_xgen(H3_NPUS="4", ASCEND_RT_VISIBLE_DEVICES="0,1,2,3,4,5,6,7").returncode, 2)
+        self.assertEqual(run_xgen(H3_NPUS="4", H3_DEVICES="0,1").returncode, 2)
+        self.trace.unlink(missing_ok=True)
+        result = run_xgen(H3_NPUS="4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.trace.read_text()
+        self.assertIn("--nproc_per_node=4", calls)
+        self.assertIn("run_xgen.py peak image5 1", calls)
+        self.assertIn("SP4 devices=0,1,2,3", result.stdout)
+
+    def test_xgen_accepts_a_pre_created_empty_run_dir(self):
+        """run_sp4_profile.sh creates H3_RUN first; the driver must reuse it while empty."""
+        Path(self.env["H3_RUN"]).mkdir(parents=True)
+        calls = self.launch("performance")
+        self.assertIn("--nproc_per_node=8", calls)
+        self.assertEqual(self.launch("performance", ok=False), self.trace.read_text())

@@ -239,12 +239,16 @@ def _h3_phaa(attn, query, key, value, **kwargs):
                  and kwargs.get("num_ref_global", 0) == 0 and kwargs.get("attention_mask") is None)
     layout_kernel = merge_kernel = None
     if _h3_enabled(model, "phaa_layout"):
-        valid = supported and pad in (0, 1) and all(
+        # The kernel zeroes every tail row (pack_back: rows L..4*S), so any padding
+        # below one rank shard is fine. PHAA splits the sequence by sp_size, which
+        # bounds pad < caps.PHAA_SP by construction; the check is an invariant
+        # assertion, not a kernel limitation.
+        valid = supported and 0 <= pad < caps.PHAA_SP and all(
             t.stride(-1) == 1 and 7168 <= t.stride(1) < (1 << 30) for t in (query, key, value))
         if valid:
             layout_kernel = model._h3_fusion_kernels.get("phaa_layout", query)
         else:
-            model._h3_fusion_diagnostics.fallback("phaa_layout", "layout kernel requires B1/SP4/H56/PHAA7/D128, padding 0..1 and compatible strides")
+            model._h3_fusion_diagnostics.fallback("phaa_layout", "layout kernel requires B1/SP4/H56/PHAA7/D128, padding below one shard and compatible strides")
     if _h3_enabled(model, "merge_quant"):
         consumer = attn.to_out[0]
         if (supported and query.shape[1] <= caps.MERGE_MAX_SEQUENCE

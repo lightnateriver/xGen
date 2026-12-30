@@ -3211,6 +3211,102 @@ def _can_run_fused_residual_norm_chain(model, hidden_states, adaln_indices):
     return kernel
 
 
+class _H3CrossStepBlockCache:
+    """
+    """
+
+    def __init__(self, fn_blocks=8, threshold=0.15, warmup=8, max_continuous=1,
+                 tail_protect=1):
+        self.fn_blocks = int(fn_blocks)
+        self.threshold = float(threshold)
+        self.warmup = int(warmup)
+        self.max_continuous = int(max_continuous)
+        self.tail_protect = int(tail_protect)
+        self.total_steps = None
+        self.group = None
+        self.reset()
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def reset(self):
+        """Drop the cached residual: a new request starts from scratch."""
+        self.boundary = None
+        self.residual = None
+        self.streak = 0
+        self.steps = 0
+        self.skips = 0
+        self.last_rel = None
+
+    # -- decision ----------------------------------------------------------
+
+    def should_skip(self, step_idx: int, hidden_states: torch.Tensor,
+                    group=None) -> bool:
+        """
+        """
+        if self.boundary is None or self.residual is None:
+            return False
+        if step_idx < self.warmup:
+            return False
+        if self.total_steps is not None and step_idx >= self.total_steps - self.tail_protect:
+            # The last step owns the final noise prediction: never approximate it.
+            return False
+        if self.streak >= self.max_continuous:
+            return False
+        if hidden_states.shape != self.boundary.shape:
+            return False
+        # One reduction plus one host sync per step, the same budget DBCache pays.
+        drift = (hidden_states - self.boundary).float().abs().mean()
+        scale = self.boundary.float().abs().mean().clamp_min(1e-6)
+        rel = (drift / scale).reshape(1).to(torch.float32)
+        if group is not None and dist.is_available() and dist.is_initialized():
+            dist.all_reduce(rel, op=dist.ReduceOp.MAX, group=group)
+        self.last_rel = rel.item()
+        decision = self.last_rel < self.threshold
+        logger.info(
+            "H3_BLOCK_CACHE step=%d rel=%.5f threshold=%.3f skip=%s streak=%d",
+            step_idx, self.last_rel, self.threshold, decision, self.streak,
+        )
+        return decision
+
+    def take_skip(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        self.streak += 1
+        self.skips += 1
+        return hidden_states + self.residual
+
+    # -- bookkeeping -------------------------------------------------------
+
+    def begin_tail(self, boundary: torch.Tensor):
+        """Remember the boundary hidden state of a full step."""
+        self._pending_boundary = boundary.detach().clone()
+        self.streak = 0
+
+    def commit_tail(self, final: torch.Tensor):
+        boundary = getattr(self, "_pending_boundary", None)
+        if boundary is None or boundary.shape != final.shape:
+            self._pending_boundary = None
+            return
+        self.boundary = boundary
+        self.residual = (final - boundary).detach().clone()
+        self._pending_boundary = None
+
+
+def _block_cache_config():
+    """Build the block cache from the environment, or None when disabled."""
+    if os.environ.get("H3_BLOCK_CACHE", "0") != "1":
+        return None
+    try:
+        return _H3CrossStepBlockCache(
+            fn_blocks=int(os.environ.get("H3_BLOCK_CACHE_FN", "8")),
+            threshold=float(os.environ.get("H3_BLOCK_CACHE_THRESHOLD", "0.15")),
+            warmup=int(os.environ.get("H3_BLOCK_CACHE_WARMUP", "8")),
+            max_continuous=int(os.environ.get("H3_BLOCK_CACHE_MAX_CONTINUOUS", "1")),
+            tail_protect=int(os.environ.get("H3_BLOCK_CACHE_TAIL_PROTECT", "1")),
+        )
+    except ValueError as exc:  # a malformed override must not take the request down
+        logger.warning("H3 block cache disabled: %s", exc)
+        return None
+
+
 def _run_transformer_blocks(
     self,
     hidden_states: torch.Tensor,
@@ -3220,6 +3316,8 @@ def _run_transformer_blocks(
     attention_mask: Optional[torch.Tensor],
 ) -> torch.Tensor:
     """Run transformer blocks with optional gradient checkpointing."""
+    cache = getattr(self, "_h3_block_cache", None)
+    step_idx = getattr(self, "_h3_step_idx", 0)
     kernel = _can_run_fused_residual_norm_chain(self, hidden_states, adaln_indices)
     if kernel is not None and len(self.transformer_blocks) > 0:
         blocks = self.transformer_blocks
@@ -3236,6 +3334,17 @@ def _run_transformer_blocks(
         )
         n_in = QuantizedRows(q1, s1, shape)
         for i in range(n_blocks):
+            if cache is not None and i == cache.fn_blocks:
+                if cache.should_skip(step_idx, hidden_states, cache.group):
+                    out = cache.take_skip(hidden_states)
+                    if getattr(self, "_h3_logged_last_skip", -1) != cache.skips:
+                        self._h3_logged_last_skip = cache.skips
+                        logger.info(
+                            "H3_BLOCK_CACHE skip step=%d rel=%.5f blocks=%d/%d",
+                            step_idx, cache.last_rel, i, n_blocks,
+                        )
+                    return out
+                cache.begin_tail(hidden_states)
             block = blocks[i]
             branch_attn = block.attn(n_in, rotary_emb, attention_mask)
             residual, q2, s2 = kernel.residual_norm_affine_quant(
@@ -3257,6 +3366,8 @@ def _run_transformer_blocks(
                 shift, scale, gate, shiftf, scalef, gatef = n_shift, n_scale, n_gate, n_shiftf, n_scalef, n_gatef
             else:
                 hidden_states = _h3_residual(self, residual, branch_ffn, gatef, adaln_indices)
+        if cache is not None:
+            cache.commit_tail(hidden_states)
         self._h3_fusion_diagnostics.hit("norm_quant", f"fused_chain={n_blocks}")
         self._h3_fusion_diagnostics.hit("gate_residual", f"fused_chain={n_blocks}")
         return hidden_states
@@ -3292,13 +3403,19 @@ def _run_transformer_blocks(
                 hidden_states = indexed_gate_950(residual, gatef, branch_ffn, adaln_indices)
         return hidden_states
 
-    for block in self.transformer_blocks:
+    for i, block in enumerate(self.transformer_blocks):
+        if cache is not None and i == cache.fn_blocks:
+            if cache.should_skip(step_idx, hidden_states, cache.group):
+                return cache.take_skip(hidden_states)
+            cache.begin_tail(hidden_states)
         if torch.is_grad_enabled() and self.gradient_checkpointing:
             hidden_states = self._gradient_checkpointing_func(
                 block, hidden_states, temb, adaln_indices, rotary_emb, attention_mask
             )
         else:
             hidden_states = block(hidden_states, temb, adaln_indices, rotary_emb, attention_mask)
+    if cache is not None:
+        cache.commit_tail(hidden_states)
     return hidden_states
 
 
@@ -3431,10 +3548,42 @@ def _mmh3_forward_with_sp(
         if hasattr(block, "attn"):
             block.attn._block_idx = i
 
+    # --- cross-step block cache: install once, reset at every request start ---
+    _block_cache = getattr(self, "_h3_block_cache", "unset")
+    if _block_cache == "unset":
+        _block_cache = _block_cache_config()
+        if _block_cache is not None:
+            _parallel = getattr(self, "parallel_manager", None)
+            _block_cache.group = getattr(_parallel, "sp_group", None)
+            _adaln = getattr(self, "_adaln_cache", None)
+            if _adaln is not None and getattr(_adaln, "_file_cache_loaded", False):
+                _block_cache.total_steps = len(_adaln._tables) or None
+            logger.info(
+                "H3_BLOCK_CACHE enabled fn=%d threshold=%.3f warmup=%d "
+                "max_continuous=%d tail_protect=%d total_steps=%s",
+                _block_cache.fn_blocks, _block_cache.threshold,
+                _block_cache.warmup, _block_cache.max_continuous,
+                _block_cache.tail_protect, _block_cache.total_steps,
+            )
+        else:
+            logger.info("H3_BLOCK_CACHE disabled")
+        self._h3_block_cache = _block_cache
+    if _block_cache is not None and getattr(self, "_h3_step_idx", 0) == 0:
+        _block_cache.reset()
+
     # 3. Transformer blocks
     hidden_states = _run_transformer_blocks(
         self, hidden_states, temb, adaln_indices, rotary_emb, attention_mask
     )
+
+    if _block_cache is not None and getattr(self, "_h3_step_idx", 0) + 1 == (
+        _block_cache.total_steps or -1
+    ):
+        logger.info(
+            "H3_BLOCK_CACHE request done: skips=%d of %s steps (fn=%d threshold=%.3f)",
+            _block_cache.skips, _block_cache.total_steps,
+            _block_cache.fn_blocks, _block_cache.threshold,
+        )
 
     if local_io and getattr(self, '_h3_cuda_local_output', True):
         video, audio = gather_local_output(self, hidden_states, temb, local_span,

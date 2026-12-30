@@ -8,6 +8,7 @@
 # Prepared-model integrity and offline refresh validation (CPU only).
 import hashlib
 import json
+import os
 from pathlib import Path
 
 
@@ -432,6 +433,18 @@ def install_video_setup(pipe, task_type):
         from .h3_keep_steps import install_keep_steps
 
         install_keep_steps(blocks)
+        # Cross-request conditioning memo (epoch-4 mechanism): the text and
+        # reference encoders are pure functions of (prompt, references), and a
+        # resident process serves repeated conditioning, so their outputs are
+        # replayed instead of recomputed. Installed after keep_steps so the memo
+        # wraps the blocks that are actually scheduled.
+        # Opt-in: replaying conditioning moves that work into the warmup, which
+        # changes the 1-warmup + 3-timed accounting, so the shipped baseline
+        # keeps the memo off unless H3_CONDITION_MEMO=1 is set explicitly.
+        if os.environ.get("H3_CONDITION_MEMO", "0") == "1":
+            from .h3_condition_memo import install as install_condition_memo
+
+            install_condition_memo(blocks)
     pipe._blocks = blocks
 
 

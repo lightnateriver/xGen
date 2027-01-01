@@ -234,13 +234,14 @@ def main(argv=None):
                 text_encoder_mode=args.text_encoder_mode,
             )
             summaries = []
+            backend = torch.get_device_module(device)
             try:
                 for request, path in jobs:
                     task_mode = infer_task_type(request)
+                    backend.reset_peak_memory_stats(device)
                     start = time.perf_counter()
                     pipe.run(request, path)
                     elapsed = time.perf_counter() - start
-                    backend = torch.get_device_module(device)
                     peak_alloc = backend.max_memory_allocated(device)
                     peak_res = backend.max_memory_reserved(device)
                     print(
@@ -267,11 +268,13 @@ def main(argv=None):
                                 "peak_reserved_gib": round(peak_res / 2**30, 3),
                             }
                         )
+                        if args.summary_json:
+                            args.summary_json.parent.mkdir(parents=True, exist_ok=True)
+                            args.summary_json.write_text(
+                                json.dumps(summaries, indent=2, ensure_ascii=False), encoding="utf-8"
+                            )
             finally:
                 pipe.close()
-            if args.summary_json and parallel.is_main():
-                args.summary_json.parent.mkdir(parents=True, exist_ok=True)
-                args.summary_json.write_text(json.dumps(summaries, indent=2, ensure_ascii=False), encoding="utf-8")
     finally:
         if dist.is_initialized():
             dist.destroy_process_group()

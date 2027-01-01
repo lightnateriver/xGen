@@ -146,11 +146,24 @@ torchrun --standalone --nproc-per-node=8 server/video/magi2_482b_server.py \
 | 每去噪步搬运量（36 层 × 3.693 GiB） | 142,769,901,312 | 132.965 |
 | Qwen3.5-27B（`--text-encoder-mode npu-stream`） | 仅编码期间峰值约 4–6 GiB，编码后即时释放回主机 | — |
 
-## 单元测试与验证
+## 单元测试与 910B3 实机验证结果
 
 ```bash
 OMP_NUM_THREADS=1 python -m pytest -q tests/magi2_482b
 ```
+
+- **单测与边界回归**：MAGI-2 27 项 + xGen 架构/边界 47 项，共 **74/74 passed**；41 分片 / 856 张量元数据校验全过。
+- **8× Ascend 910B3（64 GiB/卡 · SP8 · 无损 BF16 稠密 · 10 秒）实测记录**：
+
+| 任务 | 规格（10s · SP8） | 端到端耗时 | 峰值 HBM (Rank 0) | 关键校验 |
+|---|---|---:|---:|---|
+| **T2VA**（官方 `sample_enhanced_t2v.json`） | `540p · 25 fps`（250 帧） | **877.25 s** | **25.07 GiB** | 对比 vLLM-Omni 同 seed：`SSIM=0.8429 (G)`、`C*=1.0014×`、音频频谱相关 **`0.9986`**、速度快 **2.67×**（vs Omni 2,344s） |
+| **I2VA**（官方 `sample_000`） | `540p · 25 fps`（250 帧） | **874.32 s** | **27.98 GiB** | 44.1 kHz 立体声 + 精确 10.00s + 有限潜空间 |
+| **T2VA**（官方 `sample_enhanced_t2v.json`） | `540p · 12.5 fps`（125 帧） | **819.97 s** | **21.65 GiB** | 含首步编译；稳态 `43.8s/step`，零 MoE ArgSort AICPU 告警 |
+| **I2VA**（官方 `sample_000`） | `540p · 12.5 fps`（125 帧） | **725.53 s** | **24.57 GiB** | 同进程复用无泄漏，`43.3s/step` |
+| **R2VA**（`sample_000.jpeg` + 音视频双参考） | `540p · 12.5 fps`（125 帧） | **955.61 s** | **28.50 GiB** | `119,692 tokens`，Qwen3.5 `npu-stream` 多模态编码 `106.8s` |
+
+更多跨框架（vLLM-Omni / SGLang）精度与性能对比见 [MAGI2-482B-BENCHMARK-AND-PRECISION.md](MAGI2-482B-BENCHMARK-AND-PRECISION.md)。
 
 ## 来源与许可
 

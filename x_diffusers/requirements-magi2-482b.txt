@@ -1,0 +1,13 @@
+# Separate environment. Install matching torch/torchvision and torch_npu or flash-attn first.
+torch>=2.8.0
+torchvision>=0.23.0
+transformers==5.17.0
+diffusers==0.38.0
+safetensors>=0.4.0
+pydantic==2.12.2
+einops>=0.8.0
+imageio-ffmpeg>=0.5.1
+numpy>=1.26.0
+Pillow>=10.0.0
+soundfile>=0.12.1
+# Optional: install openai>=1.0.0 for third-party PE API, flask>=3.0.0 for HTTP service.

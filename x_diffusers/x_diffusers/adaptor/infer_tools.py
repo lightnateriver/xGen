@@ -41,6 +41,8 @@ GUIDANCE_SCALE_MAP = {
     "Wan2.2-I2V-A14B": (3.5, 3.5),
     "Wan2.2-T2V-A14B": (3.0, 4.0),
     "MiniMax-H3": (None, None),  # guidance-distilled — no guidance scale
+    "MAGI-2": (None, None),  # 16-step CFG-free Euler
+    "MAGI-2-482B": (None, None),  # 16-step CFG-free Euler
 }
 
 
@@ -743,6 +745,12 @@ class InferenceManager(object):
                 self.v2v_pipe = pipe_to_device(self.v2v_pipe, args)
 
     def infer(self, args) -> float:
+        if str(getattr(args, "model", "")).lower() in ("magi-2", "magi-2-482b", "magi2-482b", "magi2_482b"):
+            from x_diffusers.adaptor.magi2_482b_adaptor import Magi2AdaptorManager
+
+            if not hasattr(self, "_magi2_manager") or self._magi2_manager is None:
+                self._magi2_manager = Magi2AdaptorManager()
+            return self._magi2_manager.infer(args)
         with refiner_worker_scope(self, args):
             if getattr(args, "h3_reference_image_resize_mode", None) is not None:
                 from x_diffusers.adaptor.validation import h3_reference_image_resize_mode as reference_image_resize_mode

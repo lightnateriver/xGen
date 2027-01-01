@@ -58,6 +58,8 @@ SUPPORTED_MODEL = [
     "HunyuanVideo-T2V-13B",
     "MiniMax-H3",
     "MiniMax-H3-Image",
+    "MAGI-2",
+    "MAGI-2-482B",
 ]
 
 

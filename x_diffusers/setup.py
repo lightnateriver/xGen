@@ -44,8 +44,10 @@ _profile = os.environ.get("X_DIFFUSERS_PROFILE", "video")
 if _profile == "h3-image":
     install_requires = [dep for dep in install_requires if not dep.startswith("diffusers")]
     install_requires += load_requirements("requirements-h3-image.txt")
+elif _profile == "magi2-482b":
+    install_requires = load_requirements("requirements-magi2-482b.txt")
 elif _profile != "video":
-    sys.exit(f"Unknown X_DIFFUSERS_PROFILE: {_profile}; expected video or h3-image")
+    sys.exit(f"Unknown X_DIFFUSERS_PROFILE: {_profile}; expected video, h3-image, or magi2-482b")
 
 setup(
     name="x_diffusers",

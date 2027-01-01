@@ -68,6 +68,7 @@ def parse_args(namespace=None, mode="infer", *, bootstrap_environment=True, argv
     parser = add_minimax_h3_args(parser)
     parser = add_h3_refiner_arguments(parser)
     parser = add_h3_attention_arguments(parser)
+    parser = add_magi2_482b_args(parser)
     parser = add_abilities_args(parser)
     if mode == "benchmark":
         parser = add_benchmark_args(parser)
@@ -111,8 +112,8 @@ def add_network_args(parser: argparse.ArgumentParser):
         "--task_type",
         type=str,
         default="t2v",
-        choices=["t2v", "i2v", "t2i", "t2va", "fl2va", "ref2va"],
-        help="Whether to open i2v mode.",
+        choices=["t2v", "i2v", "t2i", "t2va", "fl2va", "ref2va", "i2va", "r2va"],
+        help="Task type (supports t2va, i2va, r2va for MAGI-2).",
     )
     group.add_argument(
         "--dtype", type=str, default="bf16", choices=["fp16", "bf16", "fp32"]
@@ -923,5 +924,124 @@ def add_h3_refiner_arguments(parser):
     group.add_argument("--h3_refiner_seconds", type=int, choices=(5, 10, 15), default=5)
     group.add_argument(
         "--h3_refiner_loading", choices=("prefetch", "sync"), default="prefetch"
+    )
+    return parser
+
+
+def add_magi2_482b_args(parser: argparse.ArgumentParser):
+    group = parser.add_argument_group(title="MAGI-2 482B args (T2VA / I2VA / R2VA + PE)")
+    group.add_argument(
+        "--prompt_file",
+        "--prompt-file",
+        dest="prompt_file",
+        type=str,
+        default=None,
+        help="MAGI-2 prompt file (.txt or official PE .json caption).",
+    )
+    group.add_argument(
+        "--magi2_resolution",
+        "--magi2-resolution",
+        dest="magi2_resolution",
+        choices=("540p", "720p"),
+        default=None,
+        help="MAGI-2 native resolution tier (540p or 720p).",
+    )
+    group.add_argument(
+        "--magi2_aspect_ratio",
+        "--magi2-aspect-ratio",
+        dest="magi2_aspect_ratio",
+        choices=("16:9", "9:16", "4:3", "3:4", "1:1", "21:9"),
+        default=None,
+        help="MAGI-2 output aspect ratio.",
+    )
+    group.add_argument(
+        "--magi2_fps",
+        "--magi2-fps",
+        dest="magi2_fps",
+        type=float,
+        choices=(25.0, 12.5),
+        default=25.0,
+        help="MAGI-2 frame rate (25 or 12.5 fps).",
+    )
+    group.add_argument(
+        "--magi2_seconds",
+        "--magi2-seconds",
+        dest="magi2_seconds",
+        type=float,
+        default=10.0,
+        help="MAGI-2 clip duration in seconds (recommended 4-30s, default 10s).",
+    )
+    group.add_argument(
+        "--magi2_video_decoder",
+        "--magi2-video-decoder",
+        dest="magi2_video_decoder",
+        choices=("turbo", "wan"),
+        default="turbo",
+        help="MAGI-2 video decoder backend (turbo Turbo-VAED or wan Wan2.2 VAE).",
+    )
+    group.add_argument(
+        "--magi2_block_prefetch",
+        "--magi2-block-prefetch",
+        dest="magi2_block_prefetch",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable xGen two-slot MoE BlockPrefetch for 64 GiB 910B3 nodes.",
+    )
+    group.add_argument(
+        "--magi2_pin_memory",
+        "--magi2-pin-memory",
+        dest="magi2_pin_memory",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use pinned host staging buffers with MAGI-2 BlockPrefetch.",
+    )
+    group.add_argument(
+        "--magi2_enhance_prompt",
+        "--magi2-enhance-prompt",
+        dest="magi2_enhance_prompt",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable LLM/VLM Prompt Enhancement via any OpenAI-compatible API (skipped for R2VA).",
+    )
+    group.add_argument("--magi2_pe_base_url", "--magi2-pe-base-url", dest="magi2_pe_base_url", type=str, default=None,
+                       help="Third-party OpenAI-compatible PE API base URL (overrides MAGI2_PE_BASE_URL).")
+    group.add_argument("--magi2_pe_model", "--magi2-pe-model", dest="magi2_pe_model", type=str, default=None,
+                       help="Third-party PE LLM/VLM model name (overrides MAGI2_PE_MODEL).")
+    group.add_argument("--magi2_pe_api_key", "--magi2-pe-api-key", dest="magi2_pe_api_key", type=str, default=None,
+                       help="Third-party PE API key (overrides MAGI2_PE_API_KEY).")
+    group.add_argument("--magi2_pe_response_mode", "--magi2-pe-response-mode", dest="magi2_pe_response_mode",
+                       choices=("auto", "json_schema", "json_object", "none"), default=None,
+                       help="Structured output mode for third-party PE endpoint.")
+    group.add_argument(
+        "--magi2_text_encoder_mode",
+        "--magi2-text-encoder-mode",
+        dest="magi2_text_encoder_mode",
+        choices=("auto", "npu-stream", "cpu", "device"),
+        default="auto",
+        help="Qwen3.5-27B text encoder placement mode.",
+    )
+    group.add_argument(
+        "--magi2_text_features",
+        "--magi2-text-features",
+        dest="magi2_text_features",
+        type=str,
+        default=None,
+        help="Optional pre-encoded Qwen3.5-27B .safetensors feature path.",
+    )
+    group.add_argument(
+        "--magi2_reference_groups",
+        "--magi2-reference-groups",
+        dest="magi2_reference_groups",
+        type=str,
+        default=None,
+        help="MAGI-2 R2VA reference_groups JSON array string or JSON file path.",
+    )
+    group.add_argument(
+        "--magi2_save_latents",
+        "--magi2-save-latents",
+        dest="magi2_save_latents",
+        action="store_true",
+        default=False,
+        help="Save raw denoised MAGI-2 audio/video latents alongside MP4 output.",
     )
     return parser

@@ -92,6 +92,7 @@ public:
     __aicore__ inline void SetExternalFinalNorm(bool enabled) { external_final_norm_ = enabled; }
     __aicore__ inline void SetTailWave(bool enabled) { address.vc_configure_tail_wave(enabled); }
     __aicore__ inline void SetInt8Pv(int32_t sb, bool is_7bit = false) { int8_pv_sec_blocks_ = sb; int8_pv_7bit_ = is_7bit; }
+    __aicore__ inline void SetSinkEnabled(bool enabled) { sink_enabled_ = enabled; }
     __aicore__ inline void Run();
     __aicore__ inline void SetHighPrecision(bool isHighPrecision)
     {
@@ -454,7 +455,7 @@ private:
         int64_t rowmax_offset, int64_t v_iter, float q_ratio, __gm__ WORKSPACE_T *__restrict__ score_base,
         UB_FOR_SHORT_LEN_ATTN_SCORE ub_attn, bool first_score_preloaded,
         bool has_next_section, int32_t next_section_line_offset, int32_t next_section_blocks,
-        bool wait_prev_meta, bool drain_meta);
+        bool wait_prev_meta, bool drain_meta, float sink_val = 0.0f);
     __aicore__ __inline__ void form_diagmat(__ubuf__ float * diagmataddr, __ubuf__ float * vecaddr,
         __gm__ float * gm_addr, int step, int rowsPerDiag, int32_t local_section_start_line_offset,
         int32_t ping_pong_flag, int type);
@@ -496,6 +497,7 @@ private:
     bool h7_layout_enabled_ = false;
     int32_t int8_pv_sec_blocks_ = 0;
     bool int8_pv_7bit_ = false;
+    bool sink_enabled_ = false;
     __aicore__ inline bool vc_ub_gap_k32(int32_t blocks) const
     { return ub_gap_enabled_ && blocks == 32; }
     __aicore__ inline int32_t vc_ub_gap_offset(int32_t offset, int32_t blocks) const
@@ -2285,7 +2287,7 @@ __aicore__ inline void VectorForward<INPUT_T, IF_BF16, WORKSPACE_T>::SoftmaxInt8
     bool is_head_section, bool is_tail_section, int64_t rowmax_offset, int64_t v_iter, float q_ratio,
     __gm__ WORKSPACE_T *__restrict__ score_base, UB_FOR_SHORT_LEN_ATTN_SCORE ub_attn,
     bool first_score_preloaded, bool has_next_section, int32_t next_section_line_offset,
-    int32_t next_section_blocks, bool wait_prev_meta, bool drain_meta)
+    int32_t next_section_blocks, bool wait_prev_meta, bool drain_meta, float sink_val)
 {
     const int64_t core_idx = get_block_idx();
     const int64_t vector_id = get_subblockid();
@@ -2562,6 +2564,23 @@ __aicore__ inline void VectorForward<INPUT_T, IF_BF16, WORKSPACE_T>::SoftmaxInt8
         pipe_barrier(PIPE_V);
     } else {
         __set_mask(64);
+        if (sink_enabled_) {
+            // Exact MAGI-2 FP32 attention sink: both O_accum and l_new are scaled by 125/128 (0.9765625f),
+            // so adding 0.9765625f * exp(min(sink - m_new, 80.0f)) to l_new yields exact out * sigmoid(lse - sink).
+            vector_dup(tmp_f32, sink_val, 1, 1, 1, 8, 1);
+            vector_dup(ub_attn.buf_for_diag_fp32, 80.0f, 1, 1, 1, 8, 1);
+            pipe_barrier(PIPE_V);
+            vsub(tmp_f32, tmp_f32, m_new_f32, 1, 1, 1, 1, 8, 8, 8);
+            pipe_barrier(PIPE_V);
+            vmin(tmp_f32, tmp_f32, ub_attn.buf_for_diag_fp32, 1, 1, 1, 1, 8, 8, 8);
+            pipe_barrier(PIPE_V);
+            vexp(tmp_f32, tmp_f32, 1, 1, 1, 8, 8);
+            pipe_barrier(PIPE_V);
+            vmuls(tmp_f32, tmp_f32, 0.9765625f, 1, 1, 1, 8, 8);
+            pipe_barrier(PIPE_V);
+            vadd(l_new_f32, l_new_f32, tmp_f32, 1, 1, 1, 1, 8, 8, 8);
+            pipe_barrier(PIPE_V);
+        }
         vector_dup(tmp_f32, 1.0f, 1, 1, 1, 8, 1);
         pipe_barrier(PIPE_V);
         vdiv(ub_attn.buf_for_diag_fp32, tmp_f32, l_new_f32, 1, 1, 1, 1, 8, 8, 8);
@@ -2614,12 +2633,15 @@ __aicore__ inline void VectorForward<INPUT_T, IF_BF16, WORKSPACE_T>::RunSoftmaxR
             const bool is_last = (sec_loop == total_sec - 1);
             const int32_t nxt_off = is_last ? 0 : section.sectionBlockOffset[sec_loop + 1];
             const int32_t nxt_blks = is_last ? 0 : section.sectionBlockNums[sec_loop + 1];
+            const int64_t q_cur_idx = section.qScaleBlockIndex[sec_loop];
+            const float sink_val = (sink_enabled_ && section.isTailSection[sec_loop])
+                ? gain_row_fast_[q_cur_idx * 8 + 4] : 0.0f;
             SoftmaxInt8Section(sec_loop, sb_num, section.sectionBlockOffset[sec_loop],
                 section.isHeadSection[sec_loop], section.isTailSection[sec_loop],
                 section.rowmaxOffset[sec_loop], round_id, q_ratio,
                 attn_score_gm + section.attentionScoreOffset, ub_short_seq_attn,
                 !is_first, !is_last, nxt_off, nxt_blks,
-                !is_first, is_last);
+                !is_first, is_last, sink_val);
             ++sec_loop;
         }
     }

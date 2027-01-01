@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+find_package(ASC REQUIRED)
+project(magi2_fused_ops LANGUAGES ASC CXX)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/H3Kernel.cmake")
+h3_add_kernel(magi2_fused_ops op_extension/magi2_fused_ops.asc)

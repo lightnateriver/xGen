@@ -19,6 +19,44 @@ import torch
 import torch.distributed as dist
 
 
+def _bind_npu_numa_affinity(local_rank: int) -> None:
+    """Pin this rank to its PCIe-local CPU cores (splitting shared NUMA nodes cleanly across sibling NPUs)."""
+    if os.environ.get("MAGI2_NUMA_BIND", "0") != "1" or not hasattr(os, "sched_setaffinity"):
+        return
+    import re
+    import subprocess
+
+    try:
+        out = subprocess.check_output(["npu-smi", "info", "-t", "topo"], text=True, timeout=10)
+    except Exception:
+        return
+    npu_cpus: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        m = re.match(r"^\s*NPU(\d+)\s+.*\s(\d+-\d+(?:,\d+-\d+)*)\s*$", line)
+        if not m:
+            continue
+        idx = int(m.group(1))
+        cpus: list[int] = []
+        for part in m.group(2).split(","):
+            lo, hi = (int(x) for x in part.split("-"))
+            cpus.extend(range(lo, hi + 1))
+        npu_cpus[idx] = cpus
+    vis = os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "")
+    dev_ids = [int(x) for x in vis.split(",") if x.strip().isdigit()]
+    phys_id = dev_ids[local_rank] if local_rank < len(dev_ids) else local_rank
+    if phys_id not in npu_cpus:
+        return
+    my_pool = npu_cpus[phys_id]
+    siblings = sorted(k for k, v in npu_cpus.items() if v == my_pool)
+    pos = siblings.index(phys_id)
+    chunk = max(1, len(my_pool) // len(siblings))
+    chosen = my_pool[pos * chunk : (pos + 1) * chunk if pos + 1 < len(siblings) else len(my_pool)]
+    try:
+        os.sched_setaffinity(0, set(chosen))
+    except OSError:
+        return
+
+
 def init_distributed(kind: str) -> torch.device:
     """Bind LOCAL_RANK before initializing the single sequence/expert parallel group."""
     if kind == "npu":
@@ -26,11 +64,16 @@ def init_distributed(kind: str) -> torch.device:
 
     backend = {"cuda": "nccl", "npu": "hccl", "cpu": "gloo"}[kind]
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    if kind == "npu":
+        _bind_npu_numa_affinity(local_rank)
     device = torch.device(kind, local_rank) if kind != "cpu" else torch.device("cpu")
     if kind != "cpu":
         torch.get_device_module(device).set_device(local_rank)
     if "WORLD_SIZE" in os.environ and not dist.is_initialized():
         dist.init_process_group(backend=backend)
+        if kind == "npu" and dist.get_world_size() > 1:
+            # Warm up HCCL communicator sockets before long checkpoint loads/quantization.
+            dist.all_reduce(torch.zeros(1, device=device))
     return device
 
 
@@ -107,6 +150,25 @@ def seq_to_head(x: torch.Tensor) -> torch.Tensor:
     return recv.reshape(ws * s, h, *x.shape[2:])
 
 
+def seq_to_head_async(x: torch.Tensor):
+    """Non-blocking :func:`seq_to_head`; returns a callable that waits and returns the output tensor."""
+    ws = world_size()
+    if ws == 1:
+        return lambda: x
+    s, h = x.shape[0], x.shape[1] // ws
+    tail = x.shape[2:]
+    send = x.reshape(s, ws, h, *tail).transpose(0, 1).contiguous()
+    recv = torch.empty_like(send)
+    work = dist.all_to_all_single(recv, send, async_op=True)
+
+    def _finish(_send=send, _recv=recv, _work=work) -> torch.Tensor:
+        _work.wait()
+        del _send
+        return _recv.reshape(ws * s, h, *tail)
+
+    return _finish
+
+
 def head_to_seq(x: torch.Tensor) -> torch.Tensor:
     """Inverse of :func:`seq_to_head`: [ws * s, h, ...] -> [s, ws * h, ...]."""
     ws = world_size()
@@ -117,3 +179,23 @@ def head_to_seq(x: torch.Tensor) -> torch.Tensor:
     recv = torch.empty_like(send)
     dist.all_to_all_single(recv, send)
     return recv.transpose(0, 1).reshape(s, ws * x.shape[1], *x.shape[2:])
+
+
+def head_to_seq_async(x: torch.Tensor):
+    """Non-blocking :func:`head_to_seq`; returns a callable that waits and returns the output tensor."""
+    ws = world_size()
+    if ws == 1:
+        return lambda: x
+    s = x.shape[0] // ws
+    h = x.shape[1]
+    tail = x.shape[2:]
+    send = x.reshape(ws, s, h, *tail).contiguous()
+    recv = torch.empty_like(send)
+    work = dist.all_to_all_single(recv, send, async_op=True)
+
+    def _finish(_send=send, _recv=recv, _work=work) -> torch.Tensor:
+        _work.wait()
+        del _send
+        return _recv.transpose(0, 1).reshape(s, ws * h, *tail)
+
+    return _finish

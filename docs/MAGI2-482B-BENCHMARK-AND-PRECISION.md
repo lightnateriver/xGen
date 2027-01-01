@@ -9,11 +9,11 @@
 
 | 组件 | vLLM-Omni（910B / 910C NPU） | xGen `feat/magi2-482b`（910B / 910C NPU） | 源码与架构备注 |
 |---|---|---|---|
-| **DiT 主干**（MoE 路由/共享/模态专家、QKV/O、Split/Merge） | **仅 `BF16`**（无量化） | **仅 `BF16`**（无量化） | Router、Sink、4 路 mHC 保持 **`FP32`**。vLLM-Omni 的 MXFP8 / MXFP4+MXFP8 与 mHC 融合在 `mh_moe.py` 中显式锁死 `if not is_a5(): return False`，仅限 Ascend 950DT (A5)；910B/910C 上无 INT8/W8A8/FP8 实现。 |
-| **DiT Attention** | **`BF16`**（+ FP32 LSE / Sink） | **`BF16`**（+ FP32 LSE / Sink） | vLLM-Omni 使用 `npu_fused_infer_attention_score_v2(TND)`（可选 MindIE-SD RainFusion `rf_v2`，源码锁死 A2/A3 仅支持 `bf16`，`mix` 仅限 950）；xGen 使用 `npu_fusion_attention(BNSD)` + FP32 sink，数学等价。 |
-| **Text Encoder（Qwen3.5-27B）** | **`BF16`**（8 卡 TP8） | **`BF16`**（单卡 `npu-stream` 逐层流式） | 输出 prompt 隐藏层（第 61 层 `hidden_states[-3]`）均为 `BF16`；xGen `npu-stream` 与 CPU 基准余弦相似度 `0.999894`，峰值 HBM 仅 `4.0–8.6 GiB`。 |
-| **Video Encoder（Wan2.2 VAE）** | **`FP32`** | **`FP32`** | 用于 I2VA 首帧编码与 R2VA 参考图/视频编码，保持完整 `FP32` 精度。 |
-| **Video Decoder（Turbo-VAED）** | **`BF16`**（8 卡时间切片 VAE8） | **`BF16`**（Rank 0 解码） | 潜空间 mean/std 归一化保持 `FP32`；均支持回退至 `Wan2.2 VAE (FP32)`。 |
+| **DiT 主干**（MoE 路由/共享/模态专家、QKV/O、Split/Merge） | **仅 `BF16`**（无量化） | **`BF16` 基线 + 可选流式分片 `W8A8 INT8`**（非音频 36 MoE + 304 Linear，`AUDIO` 切片强制 `BF16`） | Router、Sink、4 路 mHC 保持 **`FP32`**（含双项补偿 `W_hi+W_lo` AscendC `row_rstd_bf16`）。vLLM-Omni 的 MXFP8/MXFP4 锁死 `is_a5()`（仅 950DT），910B/910C 上无量化实现。 |
+| **DiT Attention** | **`BF16`**（+ FP32 LSE / Sink） | **`BF16`** 或 **100% 稠密 VcLaser v6 INT8-PV8/PV7 + Fused FP32 Sink**（`MIN_STEP=1`） | vLLM-Omni 910B/C 仅支持 BF16；xGen 适配自研稠密 VcLaser v6 + 融合 FP32 Sink（零稀疏、零 Cache，单核提速 **2.39×**，`cos=0.99972`）。 |
+| **Text Encoder（Qwen3.5-27B）** | **`BF16`**（8 卡 TP8） | **`BF16`**（8 卡 **`TP8 + 多图 DP ViT`**，或单卡 `npu-stream`） | 输出第 61 层 `BF16`；TP8+DP ViT 将 T2VA 文本编码压至 `6.5–9.0s`、R2VA 5 图编码由 `57.6s -> 15.86s`（**3.63×**）。 |
+| **Video Encoder（Wan2.2 VAE）** | **`FP32`** | **`FP32`**（支持多参考图 **8 卡并行编码 + CPU Offload**） | R2VA 5 图参考编码压至 **`4.62s`** 且零常驻 HBM，保持完整 `FP32` 精度。 |
+| **Video Decoder（Turbo-VAED）** | **`BF16`**（8 卡时间切片 VAE8） | **`BF16`**（8 卡时间切片 **VAE8 + HCCS 张量聚合**） | 250 帧 540p 视频解码压至 **`2.16–2.52s`**；潜空间归一化保持 `FP32`。 |
 | **Audio VAE（EAR-VAE 44.1kHz）** | **主体 `FP32`**（内部 Attn **`FP16`**） | **主体 `FP32`**（内部 Attn **`FP16`**） | 模型主体与 RoPE 保持 `FP32`，仅音频 Attention 在 NPU 上临时转 `FP16` 计算后还原 `FP32`。 |
 
 ### 算法与随机种子等价性核对
@@ -46,7 +46,10 @@
 | **SGLang Diffusion** | 8× AMD MI355X | T2VA · Balanced / Fast（FP8 / MXFP4） | **9.2 s / 8.5 s** | — |
 | **SGLang Diffusion** | 8× NVIDIA H200 | T2VA · Balanced（FP8 专家） | **18.4 s** | — |
 | **SGLang Diffusion** | 4× NVIDIA B300 | T2VA · Balanced（FP8 + Sol-Attn） | **19.7 s** | — |
-| **xGen（本次实测）** | **8× Ascend 910B3 (64G)** | **T2VA · `540p · 25fps · 10s` · 无损 BF16 + BlockPrefetch (SP8)** | **877.25 s**（52.5s/step） | **25.07 GiB** |
+| **xGen（本次实测 · 全栈优化）** | **8× Ascend 910B3 (64G)** | **T2VA · `540p · 25fps · 10s` · W8A8 + 稠密 VcLaser v6 + 异步掩盖 + 5×AscendC (`S9`)** | **250.7–288.1 s**（热态 ~**228 s**，稳态 **`12.71–12.98s/step`**，**10.3× vs Omni**，**11/11 G**） | **51.62 GiB** |
+| **xGen（本次实测 · 全栈优化）** | **8× Ascend 910B3 (64G)** | **R2VA 5 图雨夜 · `540p · 25fps · 10s` · 全栈优化 + 并行 Wan2.2 VAE (`R2b`)** | **305.2–329.5 s**（热态 ~**288 s**，稳态 **`15.61–15.90s/step`**，**3.40× vs R0 977.9s**，**11/11 G**） | **50.41 GiB** |
+| **xGen（本次实测 · BF16 基线）** | **8× Ascend 910B3 (64G)** | **T2VA · `540p · 25fps · 10s` · 无损 BF16 + BlockPrefetch (SP8)** | **877.25 s**（52.5s/step） | **25.07 GiB** |
+| **xGen（本次实测 · BF16 基线）** | **8× Ascend 910B3 (64G)** | **R2VA 5 图雨夜 · `540p · 25fps · 10s` · 无损 BF16 + BlockPrefetch (SP8)** | **977.87 s**（56.1s/step） | **28.92 GiB** |
 | **xGen（本次实测）** | **8× Ascend 910B3 (64G)** | **I2VA · `540p · 25fps · 10s` · 无损 BF16 + BlockPrefetch (SP8)** | **874.32 s**（52.5s/step） | **27.98 GiB** |
 | **vLLM-Omni（同机实测）** | **8× Ascend 910B3 (64G)** | **T2VA · `540p · 25fps · 10s` · 无损 BF16 + DLO (USP8)** | **2,344 s**（~143s/step，另冷启 299s） | — |
 | **xGen（本次实测）** | **8× Ascend 910B3 (64G)** | **T2VA · `540p · 12.5fps · 10s` · 无损 BF16 + BlockPrefetch (SP8)** | **819.97 s**（含首步编译；稳态 43.8s/step） | **21.65 GiB** |

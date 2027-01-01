@@ -5,9 +5,12 @@
 - **全模态生成**：`T2VA`（文生音视频）、`I2VA`（首帧图生音视频）、`R2VA`（多参考图/参考视频/参考音频联合条件生成，`ref_1..ref_N` 槽位）。
 - **Prompt Enhancement（PE）与任意第三方 API 接入**：内置官方 `t2v.md` / `i2v.md` 提示词模板、Strict JSON Schema 与确定性 `pe_markdown.render_markdown()`，支持通过环境变量或 CLI/HTTP 参数接入**任意 OpenAI 兼容第三方 LLM/VLM API**（`auto` 模式下自动降级 `json_schema -> json_object -> none` 并剥离 Markdown 代码块）；R2VA 或未配置 Key 时自动跳过。
 - **DiT Attention SP8 + EP8 与 910B3 双缓冲预取**：8 卡按 8 个 KV 头切分 Ulysses Attention SP8，按 16 个 MoE 头切分 EP8（每卡 2 头），搭配 `--block-prefetch` 双缓冲流式加载 2–37 层 MoE 块，适配单机 8× Ascend 910B3（64 GiB/卡）。
-- **910B3 NPU 专项优化**：
-  - 消除 `_grouped_experts` 中两次 int64 `ArgSort` AICPU 回退（路由 ID 范围 0..255 在 FP32 精确表示，逆置换改为 O(N) 索引散射）。
-  - `JointTextEncoder` 新增 `layer_offload=True`（`--text-encoder-mode npu-stream`），将 Qwen3.5-27B 的 64 层逐层流式搬入 NPU 0 执行，单卡峰值约 4–6 GiB HBM，避免长 PE/R2VA 提示词在 CPU 上编码耗时数十分钟。
+- **910B3 八卡全栈推理优化**（[infer_magi2_482b_910b3_sp8_opt.sh](../example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8_opt.sh)，严格遵守零 DiT Cache、零稀疏注意力、音频 VAE/DiT 切片全精度）：
+  - **存储与显存编排**：`DirectBlockPrefetch` 消除 CPU 双拷贝 + 自适应 HBM 常驻（T2VA 常驻 22/40 层、R2VA 常驻 21/40 层，PCIe H2D stall 降至 `2.1 ms / 0.01%`）+ 鲲鹏 8-NUMA 绑核 + `MAGI2_NPU_QUEUE_LAG=1` 防止双池 Workspace OOM。
+  - **多模态前后处理并行**：`Qwen3.5-27B TP8 + 多图 DP ViT`（R2VA 5 图编码 `57.6s -> 15.86s`）、`Wan2.2 5 图参考 VAE 并行编码 + CPU Offload`（`4.62s`）、`Turbo-VAED VAE8` HCCS 聚合解码（`2.16–2.52s`）、FFmpeg `faster -crf 17`。
+  - **保精度量化与稠密 VcLaser v6**：流式分片在线 `W8A8 INT8`（36 层 MoE + 304 个非音频 `GroupedLinear`，`AUDIO` 切片强制 `BF16`，`mHC`/`router`/`sinks`/`adapters` 强制 `FP32`）；自定义 **VcLaser v6 + Fused FP32 Attention Sink**（100% 稠密注意力，`MIN_STEP=1` 保留第 0 步精确 BF16 FA，`PV7 >= 3`，`KGROUP=32`）。
+  - **无损通信-计算异步掩盖**：`torch_npu.profiler` Level-1 实测 HCCL 通信掩盖率从 **`0% -> 48.6%`**（`630.9 ms/step` 被掩盖），涵盖 MoE `a2a_in/out` || `shared/modality` MLP、Attention `a2a_v/k` || `q_norm+rope`、VcLaser KV 准备 || `a2a_q` 及 `4+4` 分块 `head_to_seq_async`。
+  - **5 个自研 AscendC 融合算子**（[x_base/x_base/operator/npu_fusion/magi2_ops/](../x_base/x_base/operator/npu_fusion/magi2_ops/) -> `libmagi2_fused_ops.so`）：`quant_q_b128`（**10.18×**）、双项补偿 `W_hi+W_lo` `row_rstd_bf16`（**5.03×**，省 `1.41–1.66 GiB` HBM，达 ~15-bit FP32 精度）、`attn_gate_unperm`（**3.68×**，位精确）、`mhc_sinkhorn_pre_mix`（**3.32×**，消除 ~9,800 次/步碎小算子）、稠密 `clipped_swiglu_quant`（**1.10×**，`F >= 8192`）。
 - **统一接入 xGen 生态**：独立入口 [infer_magi2_482b.py](../example/diffusers/infer_magi2_482b.py)、统一入口 `example/diffusers/infer.py --model MAGI-2`、独立打包配置 `X_DIFFUSERS_PROFILE=magi2-482b` 以及多卡 HTTP 服务 [magi2_482b_server.py](../server/video/magi2_482b_server.py)。
 
 ## 环境依赖与打包
@@ -49,7 +52,19 @@ python example/diffusers/infer_magi2_482b.py --check-checkpoint --sp 8 --block-p
 
 ## 910B3 八卡 SP8 推理示例（10 秒）
 
-所有单机 8 卡 910B3 推理推荐使用 `--sp 8 --block-prefetch --text-encoder-mode npu-stream`（`auto` 搭配 `--block-prefetch` 时默认启用 `npu-stream`）。也可直接调用脚本 [infer_magi2_482b_910b3_sp8.sh](../example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8.sh)。
+- **全栈优化一键启动（推荐，3.4–4.1× 提速且 H3 Gate-1 11/11 全绿）**：直接运行 [infer_magi2_482b_910b3_sp8_opt.sh](../example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8_opt.sh)：
+
+```bash
+# 10s T2VA (540p · 25fps · SP8 · 稳态 ~12.8s/step · 热态 ~228s)
+TASK_TYPE=t2va PROMPT_FILE=example/diffusers/assets/magi2_482b/sample_enhanced_t2v.json \
+  bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8_opt.sh
+
+# 10s R2VA 5 图参考 (540p · 25fps · SP8 · 稳态 ~15.7s/step · 热态 ~288s)
+TASK_TYPE=r2va PROMPT_FILE=/path/to/prompt.txt REFERENCE_GROUPS=/path/to/ref_groups.json \
+  bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8_opt.sh
+```
+
+- **纯无损 BF16 基线启动**：使用 `--sp 8 --block-prefetch --text-encoder-mode npu-stream` 或 [infer_magi2_482b_910b3_sp8.sh](../example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8.sh)。
 
 ### 1. T2VA（文生音视频，官方样例 `sample_enhanced_t2v.json`）
 
@@ -152,16 +167,16 @@ torchrun --standalone --nproc-per-node=8 server/video/magi2_482b_server.py \
 OMP_NUM_THREADS=1 python -m pytest -q tests/magi2_482b
 ```
 
-- **单测与边界回归**：MAGI-2 27 项 + xGen 架构/边界 47 项，共 **74/74 passed**；41 分片 / 856 张量元数据校验全过。
-- **8× Ascend 910B3（64 GiB/卡 · SP8 · 无损 BF16 稠密 · 10 秒）实测记录**：
+- **单测与边界回归**：MAGI-2 适配/优化单测（含 [test_optimizations.py](../tests/magi2_482b/test_optimizations.py)）+ xGen 架构/边界回归，共 **76/76 passed**（0 failed）；41 分片 / 856 张量元数据校验全过。
+- **8× Ascend 910B3（64 GiB/卡 · SP8 · 10 秒 `540p · 25fps` · 零 Cache / 零稀疏 / 音频全精度）实测记录**：
 
-| 任务 | 规格（10s · SP8） | 端到端耗时 | 峰值 HBM (Rank 0) | 关键校验 |
-|---|---|---:|---:|---|
-| **T2VA**（官方 `sample_enhanced_t2v.json`） | `540p · 25 fps`（250 帧） | **877.25 s** | **25.07 GiB** | 对比 vLLM-Omni 同 seed：`SSIM=0.8429 (G)`、`C*=1.0014×`、音频频谱相关 **`0.9986`**、速度快 **2.67×**（vs Omni 2,344s） |
-| **I2VA**（官方 `sample_000`） | `540p · 25 fps`（250 帧） | **874.32 s** | **27.98 GiB** | 44.1 kHz 立体声 + 精确 10.00s + 有限潜空间 |
-| **T2VA**（官方 `sample_enhanced_t2v.json`） | `540p · 12.5 fps`（125 帧） | **819.97 s** | **21.65 GiB** | 含首步编译；稳态 `43.8s/step`，零 MoE ArgSort AICPU 告警 |
-| **I2VA**（官方 `sample_000`） | `540p · 12.5 fps`（125 帧） | **725.53 s** | **24.57 GiB** | 同进程复用无泄漏，`43.3s/step` |
-| **R2VA**（`sample_000.jpeg` + 音视频双参考） | `540p · 12.5 fps`（125 帧） | **955.61 s** | **28.50 GiB** | `119,692 tokens`，Qwen3.5 `npu-stream` 多模态编码 `106.8s` |
+| 任务 & 配置 | 端到端耗时（冷 / 热估算） | 稳态单步 | 峰值 Alloc/Res | H3 Gate-1 / Gate-2 审计 |
+|---|---:|---:|---:|---|
+| **T2VA BF16 基线 (`S0`)** | **877.25 s** | `52.5 s` | `25.1 / 26.7 GiB` | Golden Ref（对 vLLM-Omni 2,344s：`SSIM=0.843 G`、快 `2.67×`） |
+| **T2VA 全栈优化 (`S9` · 推荐)** | **250.7–288.1 s** / **~228 s** | **`12.71–12.98 s`**（**4.1×**） | `51.6 / 53.0 GiB` | **`11/11 G`** · `0 alerts` · `vLat 31.45 / aLat 37.48 dB` · `SSIM 0.8956` · `C* 0.978×` · 热态快 Omni **10.3×** |
+| **R2VA 5 图雨夜 BF16 基线 (`R0`)** | **977.87 s** | `56.1 s` | `28.9 / 30.9 GiB` | Golden Ref（`135,039 tokens`，Qwen 5 图 `57.6s`） |
+| **R2VA 5 图雨夜全栈优化 (`R2b` · 推荐)** | **305.2–329.5 s** / **~288 s** | **`15.61–15.90 s`**（**3.56×**） | `50.4 / 52.0 GiB` | **`11/11 G`** · `0 melt` · `0 alerts` · `vLat 32.21 / aLat 43.49 dB` · `mid_corr 0.992` · 热态提速 **3.40×** |
+| **I2VA BF16 基线**（官方 `sample_000`） | **874.32 s** | `52.5 s` | `28.0 / 29.8 GiB` | 44.1 kHz 立体声 + 精确 10.00s + 有限潜空间 |
 
 更多跨框架（vLLM-Omni / SGLang）精度与性能对比见 [MAGI2-482B-BENCHMARK-AND-PRECISION.md](MAGI2-482B-BENCHMARK-AND-PRECISION.md)。
 

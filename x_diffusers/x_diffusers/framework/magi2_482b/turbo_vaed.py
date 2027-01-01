@@ -936,6 +936,68 @@ class TurboVAED(ModelMixin, ConfigMixin):
 
         return out
 
+    def _plan_windows(self, num_frames: int):
+        """Return (num_padding_frames, list of (left, right, is_first, trim_left, trim_right))."""
+        first_chunk_size = self.first_chunk_size
+        step = self.step_size
+        overlap = 1 * self.temporal_compression_ratio
+        num_padding_frames = 0
+        if num_frames < first_chunk_size:
+            num_padding_frames = first_chunk_size - num_frames
+        elif (num_frames - first_chunk_size) % step != 0:
+            num_padding_frames = step - (num_frames - first_chunk_size) % step
+        padded = num_frames + num_padding_frames
+        if padded == first_chunk_size:
+            return num_padding_frames, [(0, first_chunk_size, True, 0, 0)]
+        windows = [(0, first_chunk_size + 1, True, 0, overlap)]
+        for i in range(first_chunk_size, padded, step):
+            is_last = i + step == padded
+            left = i - 1
+            right = i + step if is_last else i + step + 1
+            windows.append((left, right, False, overlap, 0 if is_last else overlap))
+        return num_padding_frames, windows
+
+    def decode_window_slice_uint8(
+        self, z: torch.Tensor, *, rank: int = 0, world_size: int = 1, chunk_frames: int = 16
+    ) -> tuple[list[tuple[int, int]], torch.Tensor, int]:
+        """Bit-exact distributed temporal-window decode returning ([(w_idx, n_frames)], device_uint8, pad_pixels)."""
+        z_dtype = z.dtype
+        scale = [t.to(z.device) for t in self.scale]
+        z = z / scale[1].view(1, self.z_dim, 1, 1, 1) + scale[0].view(1, self.z_dim, 1, 1, 1)
+        z = z.to(z_dtype)
+        num_frames = z.shape[2]
+        num_padding_frames, windows = self._plan_windows(num_frames)
+        if num_padding_frames > 0:
+            z = torch.cat([z, z[:, :, -1:].repeat(1, 1, num_padding_frames, 1, 1)], dim=2)
+        meta: list[tuple[int, int]] = []
+        dev_parts: list[torch.Tensor] = []
+        for w_idx in range(rank, len(windows), world_size):
+            left, right, is_first, trim_l, trim_r = windows[w_idx]
+            out_ = self.decoder(z[:, :, left:right, :, :], is_first_chunk=is_first)
+            if trim_l and trim_r:
+                out_ = out_[:, :, trim_l:-trim_r]
+            elif trim_l:
+                out_ = out_[:, :, trim_l:]
+            elif trim_r:
+                out_ = out_[:, :, :-trim_r]
+            vid = out_[0]  # [3, T_w, H, W]
+            parts = []
+            for s in range(0, vid.shape[1], chunk_frames):
+                c = vid[:, s : s + chunk_frames].float().mul(0.5).add(0.5).clamp(0, 1).mul(255)
+                parts.append(c.permute(1, 2, 3, 0).to(torch.uint8))
+            chunk_u8 = torch.cat(parts, dim=0)
+            meta.append((w_idx, int(chunk_u8.shape[0])))
+            dev_parts.append(chunk_u8)
+            del out_, vid
+        h_out = z.shape[3] * self.spatial_compression_ratio
+        w_out = z.shape[4] * self.spatial_compression_ratio
+        local_u8 = (
+            torch.cat(dev_parts, dim=0).contiguous()
+            if dev_parts
+            else torch.empty((0, h_out, w_out, 3), dtype=torch.uint8, device=z.device)
+        )
+        return meta, local_u8, num_padding_frames * self.temporal_compression_ratio
+
     def decode(self, z: torch.Tensor):
         return self._sliding_window_decode(z)
 

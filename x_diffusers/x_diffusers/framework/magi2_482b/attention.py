@@ -53,6 +53,13 @@ def attention_with_sinks(q, k, v, sinks, valid):
         value, lse, _ = flash_attn_func(q[None], k[None], v[None], softmax_scale=scale, return_attn_probs=True)
         value, lse = value[0], lse[0].T
     elif q.device.type == "npu":
+        from . import vclaser_attn
+
+        if vclaser_attn.is_enabled_for_current_step():
+            vc_out = vclaser_attn.vclaser_attention_with_sinks(q, k, v, sinks, scale=scale)
+            if vc_out is not None:
+                output[:valid] = vc_out
+                return output
         value, lse = _npu_attention(q, k, v, scale)
     else:
         value, lse = _torch_attention(q, k, v, scale)

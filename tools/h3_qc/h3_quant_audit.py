@@ -908,8 +908,14 @@ def compute_latent_metrics(base_pt: Path | None, cand_pt: Path | None) -> dict[s
             out["ch_std_ratio_max"] = round(max(ratios), 4)
         return out
 
-    bd = torch.load(base_pt, map_location="cpu", weights_only=False)
-    cd = torch.load(cand_pt, map_location="cpu", weights_only=False)
+    def _load_latents(path: Path) -> dict[str, Any]:
+        if path.suffix.lower() == ".safetensors":
+            from safetensors.torch import load_file
+            return load_file(str(path), device="cpu")
+        return torch.load(path, map_location="cpu", weights_only=False)
+
+    bd = _load_latents(base_pt)
+    cd = _load_latents(cand_pt)
     def _pick(d: dict[str, Any], *keys: str):
         for k in keys:
             v = d.get(k)

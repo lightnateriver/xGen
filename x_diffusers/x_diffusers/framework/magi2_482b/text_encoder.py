@@ -23,7 +23,10 @@ import time
 from typing import Any
 
 import torch
+import torch.distributed as dist
 from PIL import Image
+
+from . import parallel
 
 from .references import (
     FFMPEG,
@@ -103,11 +106,14 @@ def _find(ids: list[int], needle: list[int], after: int = 0) -> int:
 class JointTextEncoder:
     """Qwen3.5 features of the prompt, read with the reference media in context.
 
-    Memory modes:
+    Memory / parallel modes:
     - ``offload=False, layer_offload=False``: resident on ``device``.
     - ``offload=True, layer_offload=False``: whole-model host offload between calls.
     - ``layer_offload=True``: keep all 64 decoder layers on host and stream one layer at a time to
       ``device`` during :meth:`encode` (~4-6 GiB peak HBM on 910B3, ~100x faster than CPU).
+    - ``tp_parallel=True`` (when ``world_size > 1`` and ``world_size`` divides 16/24/48/17408):
+      shard all 64 decoder layers across all ranks (~6.75 GiB/rank on 8x910B3) and data-parallel
+      multi-image vision encoding across ranks, then offload back to host before DiT denoising.
     """
 
     def __init__(
@@ -116,6 +122,7 @@ class JointTextEncoder:
         device: torch.device | str,
         offload: bool = True,
         layer_offload: bool = False,
+        tp_parallel: bool = False,
     ) -> None:
         import transformers
         from transformers import AutoProcessor, Qwen3_5Model
@@ -128,8 +135,17 @@ class JointTextEncoder:
             )
         dev = torch.device(device)
         self.device = device
-        self.layer_offload = bool(layer_offload and dev.type != "cpu")
-        self.offload = bool(offload and not self.layer_offload and dev.type != "cpu")
+        ws = parallel.world_size()
+        self.tp_size = ws if (tp_parallel and ws > 1 and dev.type != "cpu" and 16 % ws == 0 and 24 % ws == 0) else 1
+        self.tp_rank = parallel.rank() if self.tp_size > 1 else 0
+        # In TP8 mode each rank holds only ~6.75 GiB of decoder weights (+~1.5 GiB shared),
+        # so whole-model offload (0.3s H2D before encode, freed right after) beats layer-by-layer streaming!
+        if self.tp_size > 1:
+            self.layer_offload = False
+            self.offload = True
+        else:
+            self.layer_offload = bool(layer_offload and dev.type != "cpu")
+            self.offload = bool(offload and not self.layer_offload and dev.type != "cpu")
         self.processor = AutoProcessor.from_pretrained(model_path, local_files_only=True)
         self.model = Qwen3_5Model.from_pretrained(
             model_path, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True
@@ -138,10 +154,112 @@ class JointTextEncoder:
         if text.num_hidden_layers != 64 or text.hidden_size != FEATURE_DIM:
             raise ValueError("the text encoder must be Qwen3.5-27B: 64 decoder layers of width 5120")
         self.model = self.model.eval().requires_grad_(False)
+        self._tp_hooks: list[Any] = []
+        if self.tp_size > 1:
+            self._apply_tp_sharding()
         # Moving to the device keeps these host tensors, so offloading only has to point the module back at them.
         self._host = {name: t.data for name, t in self._tensors()}
         if not self.offload and not self.layer_offload:
             self.model.to(device)
+
+    def _apply_tp_sharding(self) -> None:
+        """Shard Qwen3.5-27B's 64 decoder layers (GatedDeltaNet, Full GQA Attention, MLP) cleanly across TP ranks."""
+        ws, r = self.tp_size, self.tp_rank
+        lm = getattr(self.model, "language_model", self.model)
+        layers = getattr(lm, "layers", [])
+
+        def _all_reduce_hook(_mod, _args, output):
+            if isinstance(output, tuple):
+                dist.all_reduce(output[0])
+                return output
+            dist.all_reduce(output)
+            return output
+
+        for layer in layers:
+            # 1. MLP (gate_proj/up_proj col-parallel, down_proj row-parallel + all_reduce)
+            mlp = getattr(layer, "mlp", None)
+            if mlp is not None:
+                inter = mlp.intermediate_size
+                local_inter = inter // ws
+                s, e = r * local_inter, (r + 1) * local_inter
+                mlp.gate_proj.weight = torch.nn.Parameter(mlp.gate_proj.weight.data[s:e].contiguous(), requires_grad=False)
+                mlp.up_proj.weight = torch.nn.Parameter(mlp.up_proj.weight.data[s:e].contiguous(), requires_grad=False)
+                mlp.down_proj.weight = torch.nn.Parameter(mlp.down_proj.weight.data[:, s:e].contiguous(), requires_grad=False)
+                mlp.gate_proj.out_features = local_inter
+                mlp.up_proj.out_features = local_inter
+                mlp.down_proj.in_features = local_inter
+                mlp.intermediate_size = local_inter
+                self._tp_hooks.append(mlp.down_proj.register_forward_hook(_all_reduce_hook))
+
+            # 2. Full Attention (24 Q heads -> 24/ws, 4 KV heads -> replicated across ws/4 ranks)
+            attn = getattr(layer, "self_attn", None)
+            if attn is not None:
+                hd = attn.head_dim
+                total_q_heads = attn.q_proj.out_features // (hd * 2)
+                total_kv_heads = attn.k_proj.out_features // hd
+                local_q_heads = total_q_heads // ws
+                qs, qe = r * local_q_heads * (hd * 2), (r + 1) * local_q_heads * (hd * 2)
+                os_, oe = r * local_q_heads * hd, (r + 1) * local_q_heads * hd
+                if total_kv_heads >= ws:
+                    local_kv_heads = total_kv_heads // ws
+                    kvs, kve = r * local_kv_heads * hd, (r + 1) * local_kv_heads * hd
+                else:
+                    # e.g. 4 KV heads on TP8 -> 2 ranks share each KV head (1 KV head / rank)
+                    local_kv_heads = 1
+                    kv_idx = r // (ws // total_kv_heads)
+                    kvs, kve = kv_idx * hd, (kv_idx + 1) * hd
+                attn.q_proj.weight = torch.nn.Parameter(attn.q_proj.weight.data[qs:qe].contiguous(), requires_grad=False)
+                attn.k_proj.weight = torch.nn.Parameter(attn.k_proj.weight.data[kvs:kve].contiguous(), requires_grad=False)
+                attn.v_proj.weight = torch.nn.Parameter(attn.v_proj.weight.data[kvs:kve].contiguous(), requires_grad=False)
+                attn.o_proj.weight = torch.nn.Parameter(attn.o_proj.weight.data[:, os_:oe].contiguous(), requires_grad=False)
+                attn.q_proj.out_features = qe - qs
+                attn.k_proj.out_features = kve - kvs
+                attn.v_proj.out_features = kve - kvs
+                attn.o_proj.in_features = oe - os_
+                attn.num_key_value_groups = local_q_heads // local_kv_heads
+                self._tp_hooks.append(attn.o_proj.register_forward_hook(_all_reduce_hook))
+
+            # 3. GatedDeltaNet linear_attention (16 K heads -> 16/ws, 48 V heads -> 48/ws)
+            lin = getattr(layer, "linear_attn", None)
+            if lin is not None:
+                lk = lin.num_k_heads // ws
+                lv = lin.num_v_heads // ws
+                hk, hv = lin.head_k_dim, lin.head_v_dim
+                kd_all, vd_all = lin.key_dim, lin.value_dim
+                lkd, lvd = lk * hk, lv * hv
+                ks, ke = r * lkd, (r + 1) * lkd
+                vs, ve = r * lvd, (r + 1) * lvd
+                vh_s, vh_e = r * lv, (r + 1) * lv
+
+                def _slice_qkv(w: torch.Tensor) -> torch.Tensor:
+                    q_part = w[ks:ke]
+                    k_part = w[kd_all + ks : kd_all + ke]
+                    v_part = w[2 * kd_all + vs : 2 * kd_all + ve]
+                    return torch.cat([q_part, k_part, v_part], dim=0).contiguous()
+
+                lin.in_proj_qkv.weight = torch.nn.Parameter(_slice_qkv(lin.in_proj_qkv.weight.data), requires_grad=False)
+                lin.conv1d.weight = torch.nn.Parameter(_slice_qkv(lin.conv1d.weight.data), requires_grad=False)
+                lin.in_proj_z.weight = torch.nn.Parameter(lin.in_proj_z.weight.data[vs:ve].contiguous(), requires_grad=False)
+                lin.in_proj_b.weight = torch.nn.Parameter(lin.in_proj_b.weight.data[vh_s:vh_e].contiguous(), requires_grad=False)
+                lin.in_proj_a.weight = torch.nn.Parameter(lin.in_proj_a.weight.data[vh_s:vh_e].contiguous(), requires_grad=False)
+                lin.dt_bias = torch.nn.Parameter(lin.dt_bias.data[vh_s:vh_e].contiguous(), requires_grad=False)
+                lin.A_log = torch.nn.Parameter(lin.A_log.data[vh_s:vh_e].contiguous(), requires_grad=False)
+                lin.out_proj.weight = torch.nn.Parameter(lin.out_proj.weight.data[:, vs:ve].contiguous(), requires_grad=False)
+
+                lin.num_k_heads = lk
+                lin.num_v_heads = lv
+                lin.key_dim = lkd
+                lin.value_dim = lvd
+                lin.conv_dim = 2 * lkd + lvd
+                lin.in_proj_qkv.out_features = lin.conv_dim
+                lin.conv1d.in_channels = lin.conv_dim
+                lin.conv1d.out_channels = lin.conv_dim
+                lin.conv1d.groups = lin.conv_dim
+                lin.in_proj_z.out_features = lvd
+                lin.in_proj_b.out_features = lv
+                lin.in_proj_a.out_features = lv
+                lin.out_proj.in_features = lvd
+                self._tp_hooks.append(lin.out_proj.register_forward_hook(_all_reduce_hook))
 
     def _tensors(self):
         return [*self.model.named_parameters(), *self.model.named_buffers()]
@@ -276,9 +394,27 @@ class JointTextEncoder:
                 .squeeze(1)
                 .split((grid_thw.prod(-1) // model.visual.spatial_merge_size**2).tolist())
             )
-            for pixels, grid, at in zip(inputs[key].split(grid_thw.prod(-1).tolist()), grid_thw.split(1), slots):
-                features = getattr(model, f"get_{kind}_features")(pixels.to(self.device), grid, return_dict=True)
-                embeds[0, at] = features.pooler_output[0].to(embeds.dtype)
+            items = list(zip(inputs[key].split(grid_thw.prod(-1).tolist()), grid_thw.split(1), slots))
+            if self.tp_size > 1 and len(items) > 1:
+                # Data-parallel multi-image / multi-video ViT encoding across TP ranks (e.g. 5 ref images in R2VA -> 5x faster!).
+                local_feats: dict[int, torch.Tensor] = {}
+                for idx, (pixels, grid, _at) in enumerate(items):
+                    if idx % self.tp_size == self.tp_rank:
+                        features = getattr(model, f"get_{kind}_features")(
+                            pixels.to(self.device), grid, return_dict=True
+                        )
+                        local_feats[idx] = features.pooler_output[0].to(embeds.dtype).contiguous()
+                for idx, (_pixels, _grid, at) in enumerate(items):
+                    owner = idx % self.tp_size
+                    buf = local_feats[idx] if self.tp_rank == owner else torch.empty(
+                        (at.numel(), embeds.shape[-1]), dtype=embeds.dtype, device=self.device
+                    )
+                    dist.broadcast(buf, src=owner)
+                    embeds[0, at] = buf
+            else:
+                for pixels, grid, at in items:
+                    features = getattr(model, f"get_{kind}_features")(pixels.to(self.device), grid, return_dict=True)
+                    embeds[0, at] = features.pooler_output[0].to(embeds.dtype)
         positions = model.compute_3d_position_ids(
             input_ids=ids,
             inputs_embeds=embeds,
@@ -300,7 +436,13 @@ class JointTextEncoder:
             if isinstance(v, torch.Tensor)
         }
         handles: list[Any] = []
-        if self.layer_offload:
+        use_layer_offload = self.layer_offload
+        if not use_layer_offload and self.offload and torch.device(self.device).type != "cpu":
+            free_b, _ = torch.get_device_module(self.device).mem_get_info(self.device)
+            need_b = sum(t.nbytes for t in self._host.values()) + 4 * 2**30
+            if free_b < need_b:
+                use_layer_offload = True
+        if use_layer_offload:
             handles = self._install_layer_offload_hooks()
         elif self.offload:
             self.model.to(self.device)
@@ -321,9 +463,10 @@ class JointTextEncoder:
                 self._to_host()
         if not torch.isfinite(feature).all():
             raise ValueError("the text encoder returned nonfinite features")
-        print(
-            f"[magi2] Qwen3.5-27B encoded {tuple(feature.shape)} in {time.perf_counter() - started:.2f}s "
-            f"(device={self.device}, layer_offload={self.layer_offload})",
-            flush=True,
-        )
+        if parallel.is_main():
+            print(
+                f"[magi2] Qwen3.5-27B encoded {tuple(feature.shape)} in {time.perf_counter() - started:.2f}s "
+                f"(device={self.device}, tp={self.tp_size}, layer_offload={self.layer_offload})",
+                flush=True,
+            )
         return feature

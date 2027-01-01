@@ -176,8 +176,44 @@ def load_model(config: ModelConfig, ckpt_dir: str, device: torch.device, *,
         model.to_empty(device=device)
     model.reset_buffers()
 
+    stream_quant_moe = (
+        block_prefetch
+        and device.type == "npu"
+        and os.environ.get("MAGI2_QUANT_MOE", "off").strip().lower() == "w8a8"
+    )
+    stream_quant_linear = (
+        block_prefetch
+        and device.type == "npu"
+        and os.environ.get("MAGI2_QUANT_LINEAR", "off").strip().lower() == "w8a8"
+    )
+    skip_dense_linear = os.environ.get("MAGI2_QUANT_SKIP_DENSE_LAYERS", "0") == "1"
+    dense_layer_set = set(range(config.num_layers)) - set(config.moe_config.moe_layers)
+    if stream_quant_moe or stream_quant_linear:
+        import torch_npu
+        from .magi2 import GroupedLinear
+        from .quant import QUANT_LINEAR_ATTRS, QuantGroupedLinearW8A8, quantize_expert_tensor_w8a8
+
+    def _quantizable_linear_owner(tensor_name: str):
+        if not stream_quant_linear or not tensor_name.startswith("block.layers.") or not tensor_name.endswith(".weight"):
+            return None
+        mod_path = tensor_name[: -len(".weight")]
+        parent_path, _, attr = mod_path.rpartition(".")
+        if attr not in QUANT_LINEAR_ATTRS:
+            return None
+        if skip_dense_linear:
+            parts = mod_path.split(".")
+            if len(parts) >= 3 and parts[2].isdigit() and int(parts[2]) in dense_layer_set:
+                return None
+        mod = model.get_submodule(mod_path)
+        if isinstance(mod, GroupedLinear) and mod.weight.dtype == torch.bfloat16:
+            return parent_path, attr, mod
+        return None
+
     targets = model.state_dict()
-    for path, names in sorted(by_file.items()):
+    quant_scales: dict[str, tuple[MultiHeadMoE, str, torch.Tensor]] = {}
+    quant_linears: dict[str, tuple[str, str, torch.nn.Module]] = {}
+    shard_items = sorted(by_file.items())
+    for shard_i, (path, names) in enumerate(shard_items, 1):
         with safe_open(path, framework="pt") as f:
             for name in names:
                 target = targets[name]
@@ -186,15 +222,58 @@ def load_model(config: ModelConfig, ckpt_dir: str, device: torch.device, *,
                     raise ValueError(
                         f"{name}: checkpoint {tuple(tensor.shape)} {tensor.dtype}, model {tuple(target.shape)} {target.dtype}"
                     )
-                if block_prefetch:
+                lin_owner = _quantizable_linear_owner(name)
+                if stream_quant_moe and name.endswith((".moe_mlp.W_gate_up", ".moe_mlp.W_down")):
+                    owner = _moe_owner(model, name)
+                    assert owner is not None
+                    moe_mod, local_name = owner
+                    wq_t, ws_bf16 = quantize_expert_tensor_w8a8(tensor, device)
+                    del tensor
+                    targets[name] = wq_t
+                    quant_scales[name] = (moe_mod, local_name + "_scale", ws_bf16)
+                elif lin_owner is not None:
+                    parent_path, attr, tmpl = lin_owner
+                    qmod = QuantGroupedLinearW8A8.from_weight_tensor(tensor, tmpl, device)
+                    del tensor
+                    targets.pop(name)
+                    quant_linears[name] = (parent_path, attr, qmod)
+                elif block_prefetch:
                     targets[name] = tensor
                 else:
                     target.copy_(tensor)
+        if stream_quant_moe or stream_quant_linear:
+            # Keep all 8 ranks locked on the same 24 GiB shard so Linux page cache never thrashes!
+            parallel.barrier()
+            if shard_i == 1 or shard_i % 10 == 0 or shard_i == len(shard_items):
+                print_rank_0(f"[magi2] streamed & W8A8-quantized shard {shard_i}/{len(shard_items)}")
+    n_targets = len(targets) + len(quant_linears)
     if block_prefetch:
         from .prefetch import install_prefetch
+        from .quant import quantize_model_for_npu
 
-        model.load_state_dict(targets, strict=True, assign=True)
+        if stream_quant_moe or stream_quant_linear:
+            # Replace quantized modules/parameters before load_state_dict(assign=True).
+            for name, (moe_mod, scale_name, ws_bf16) in quant_scales.items():
+                local_name = scale_name[: -len("_scale")]
+                setattr(moe_mod, local_name, torch.nn.Parameter(targets.pop(name), requires_grad=False))
+                moe_mod.register_buffer(scale_name, ws_bf16)
+                moe_mod.quant_mode = "w8a8"
+            quant_scales.clear()
+            for parent_path, attr, qmod in quant_linears.values():
+                setattr(model.get_submodule(parent_path), attr, qmod)
+            n_lin_streamed = len(quant_linears)
+            quant_linears.clear()
+            torch.npu.empty_cache()
+            model.load_state_dict(targets, strict=False, assign=True)
+            print_rank_0(
+                f"[magi2] streaming shard W8A8 done (moe={stream_quant_moe}, linear={n_lin_streamed}, "
+                f"audio slices BF16, mHC/router/sinks/adapters FP32)"
+            )
+        else:
+            model.load_state_dict(targets, strict=True, assign=True)
+        del targets
         model.requires_grad_(False)
+        quantize_model_for_npu(model, device)
         install_prefetch(model, device, pin_memory=pin_memory)
-    print_rank_0(f"[magi2] loaded {len(targets)} tensors from {ckpt_dir}")
+    print_rank_0(f"[magi2] loaded {n_targets} tensors from {ckpt_dir}")
     return model.eval().requires_grad_(False)

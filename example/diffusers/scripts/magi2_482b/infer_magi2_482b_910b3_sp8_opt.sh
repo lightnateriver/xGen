@@ -47,11 +47,11 @@ export MAGI2_NUMA_BIND="${MAGI2_NUMA_BIND:-1}"
 export MAGI2_DIRECT_H2D="${MAGI2_DIRECT_H2D:-1}"
 export MAGI2_PREFAULT_HOST="${MAGI2_PREFAULT_HOST:-1}"
 export MAGI2_RESIDENT_MOE_LAYERS="${MAGI2_RESIDENT_MOE_LAYERS:-auto}"
-# Keep peak_reserved <= 52-53 GiB on 64 GiB 910B3 to avoid NPUCachingAllocator compaction pauses:
-#   540p T2VA/I2VA (~115K tokens): 14.0 GiB; 540p R2VA (~135K tokens): 16.0 GiB; 720p (~228K-249K tokens): 28.0 GiB.
+# Keep peak_reserved safely under 53 GiB on 64 GiB 910B3 to avoid NPUCachingAllocator compaction pauses:
+#   540p T2VA/I2VA (~115K tokens): 14.0 GiB; 540p R2VA (~135K tokens): 16.0 GiB; 720p (~228K-249K tokens): 30.0 GiB.
 if [[ -z "${MAGI2_HBM_RESERVE_GIB:-}" ]]; then
   if [[ "${RESOLUTION}" == "720p" ]]; then
-    export MAGI2_HBM_RESERVE_GIB="28.0"
+    export MAGI2_HBM_RESERVE_GIB="30.0"
   elif [[ "${TASK_TYPE}" == "r2va" ]]; then
     export MAGI2_HBM_RESERVE_GIB="16.0"
   else

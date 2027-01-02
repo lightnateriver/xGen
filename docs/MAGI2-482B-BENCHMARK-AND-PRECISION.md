@@ -38,6 +38,7 @@
 | **SGLang Diffusion** | 8× AMD MI355X | Balanced（Speech-safe FP8） | **68.5 s** | — |
 | **SGLang Diffusion** | 8× AMD MI355X | Fast（MXFP4） | **56.6 s** | — |
 | **SGLang Diffusion** | 8× AMD MI355X | Fast + AITER Sol-Attn (β=0.5) + 7-skip Cache | **47.7 s** | — |
+| **xGen（本次实测 · S9 全栈优化）** | **8× Ascend 910B3 (64G)** | **T2VA / I2VA / R2VA-1图 / R2VA-5图 · 100% 稠密 + 零 Cache + W8A8 + VcLaser v6 Sink + 5×AscendC** | **660.3 s / 659.5 s / 679.8 s / 791.5 s**（稳态 `37.1–43.3 s/step`） | **39.9–43.0 GiB** |
 
 ### 2.2 快速预览 / 轻载档：`10s · 540p (896×512) · 12.5 fps`（125 帧，16 steps）
 
@@ -46,8 +47,8 @@
 | **SGLang Diffusion** | 8× AMD MI355X | T2VA · Balanced / Fast（FP8 / MXFP4） | **9.2 s / 8.5 s** | — |
 | **SGLang Diffusion** | 8× NVIDIA H200 | T2VA · Balanced（FP8 专家） | **18.4 s** | — |
 | **SGLang Diffusion** | 4× NVIDIA B300 | T2VA · Balanced（FP8 + Sol-Attn） | **19.7 s** | — |
-| **xGen（本次实测 · 全栈优化）** | **8× Ascend 910B3 (64G)** | **T2VA · `540p · 25fps · 10s` · W8A8 + 稠密 VcLaser v6 + 异步掩盖 + 5×AscendC (`S9`)** | **250.7–288.1 s**（热态 ~**228 s**，稳态 **`12.71–12.98s/step`**，**10.3× vs Omni**，**11/11 G**） | **51.62 GiB** |
-| **xGen（本次实测 · 全栈优化）** | **8× Ascend 910B3 (64G)** | **R2VA 5 图雨夜 · `540p · 25fps · 10s` · 全栈优化 + 并行 Wan2.2 VAE (`R2b`)** | **305.2–329.5 s**（热态 ~**288 s**，稳态 **`15.61–15.90s/step`**，**3.40× vs R0 977.9s**，**11/11 G**） | **50.41 GiB** |
+| **xGen（本次实测 · S9 全栈优化）** | **8× Ascend 910B3 (64G)** | **T2VA · `540p · 25fps · 10s` · W8A8 + 稠密 VcLaser v6 + 异步掩盖 + 5×AscendC (`S9`)** | **248.23 s 冷 / 228.23 s 热**（稳态 **`12.98 s/step`**，**10.27× vs Omni**，**11/11 G**） | **50.02 GiB** |
+| **xGen（本次实测 · S9 全栈优化）** | **8× Ascend 910B3 (64G)** | **I2VA / R2VA-1图 / R2VA-5图 · `540p · 25fps · 10s` · 同进程 S9 全栈优化** | **235.50 s / 236.30 s / 292.74 s**（稳态 `13.10 / 13.38 / 15.89 s/step`，**11/11 G**） | **51.84–52.73 GiB** |
 | **xGen（本次实测 · BF16 基线）** | **8× Ascend 910B3 (64G)** | **T2VA · `540p · 25fps · 10s` · 无损 BF16 + BlockPrefetch (SP8)** | **877.25 s**（52.5s/step） | **25.07 GiB** |
 | **xGen（本次实测 · BF16 基线）** | **8× Ascend 910B3 (64G)** | **R2VA 5 图雨夜 · `540p · 25fps · 10s` · 无损 BF16 + BlockPrefetch (SP8)** | **977.87 s**（56.1s/step） | **28.92 GiB** |
 | **xGen（本次实测）** | **8× Ascend 910B3 (64G)** | **I2VA · `540p · 25fps · 10s` · 无损 BF16 + BlockPrefetch (SP8)** | **874.32 s**（52.5s/step） | **27.98 GiB** |

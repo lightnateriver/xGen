@@ -15,17 +15,33 @@ xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令�
 
 [![MAGI-2 482B 8× Ascend 910B3 10s T2VA 延迟瀑布图](docs/assets/magi2-910b3-t2va-waterfall.svg)](docs/assets/magi2-910b3-t2va-waterfall.svg)
 
-### 8 × Ascend 910B3 核心优化与实测结果（`540p · 25 fps · 10.0s · 16 steps · SP8 · seed=42`）
+### 8 × Ascend 910B3 S9 全栈优化完整性能实测（`10.0s · 25 fps · 250 帧 · 16 steps · SP8 · seed=42 · PE OFF`）
 
-- **全栈优化栈（S9 统一版）**：`DirectBlockPrefetch` 直通 H2D + 自适应常驻层（21–22/40 层常驻，PCIe H2D stall 仅 `2.0–2.1 ms / 0.01%`）+ 41 分片锁步在线 W8A8（36 MoE + 304 非音频线性层，`AUDIO` 切片强制 BF16）+ 稠密 **VcLaser v6 + 融合 FP32 Attention Sink**（`MIN_STEP=1`，单核 `2.39×`）+ 无损通信-计算异步掩盖（Level-1 Profiler 实证 HCCL 掩盖率 **`0% → 48.6%`**，`630.9 ms/step`）+ **5 个自研 `dav-2201` Ascend C 融合算子**（`quant_q_b128` `10.18×`、双项补偿 `W_hi+W_lo` `row_rstd_bf16` `5.03×`、`attn_gate_unperm` `3.68×`、`mhc_sinkhorn_pre_mix` `3.32×`、稠密 `clipped_swiglu_quant` `1.10×`）+ `Qwen3.5-27B TP8/DP ViT` + 并行 Wan2.2 参考 VAE + `Turbo-VAED VAE8` HCCS 聚合解码（`2.16–2.52 s`）。
+- **全栈优化栈（S9 统一版）**：`DirectBlockPrefetch` 直通 H2D + 自适应常驻层（`540p` 常驻 21/40 层、`720p` 常驻 14/40 层，PCIe H2D stall 仅 `2.0–2.1 ms / 0.01%`）+ 41 分片锁步在线 W8A8（36 MoE + 304 非音频线性层，`AUDIO` 切片强制 BF16）+ 稠密 **VcLaser v6 + 融合 FP32 Attention Sink**（`MIN_STEP=1` 保留第 0 步精确 BF16 FA 锚定精度，全 8 组 `115K–249K <= 262,144` 全量命中，单核 `2.39×`）+ 无损通信-计算异步掩盖（Level-1 Profiler 实证 HCCL 掩盖率 **`0% → 48.6%`**，`630.9 ms/step`）+ **5 个自研 `dav-2201` Ascend C 融合算子**（`quant_q_b128` `10.18×`、双项补偿 `W_hi+W_lo` `row_rstd_bf16` `5.03×`、`attn_gate_unperm` `3.68×`、`mhc_sinkhorn_pre_mix` `3.32×`、稠密 `clipped_swiglu_quant` `1.10×`）+ `Qwen3.5-27B TP8/DP ViT` + 并行 Wan2.2 参考 VAE + `Turbo-VAED VAE8` HCCS 聚合解码（`540p 2.2–2.9 s` / `720p 3.8–4.2 s`）。
 
-| 场景（10s · `540p 25fps` · SP8） | 方案 | 端到端耗时（冷 / 热估） | 稳态单步 | 峰值 Alloc / Res | H3 Gate-1 / Gate-2 精度审计 |
-|---|---|---:|---:|---:|---|
-| **T2VA**（114,983 tokens） | 原生 vLLM-Omni BF16（同机参考） | 2,344.0 s | ~143.0 s | — | 跨框架对齐基线 |
-| **T2VA**（114,983 tokens） | xGen BF16 基线（`S0`） | 877.25 s | 52.50 s | 25.07 / 26.70 GiB | Golden Ref（对 Omni `SSIM 0.8429 G`、快 `2.67×`） |
-| **T2VA**（114,983 tokens） | **xGen S9 全栈优化（推荐）** | **250.7–288.1 s** / **~228 s** | **12.71–12.98 s**（**4.1×**） | 51.62 / 53.00 GiB | **`11/11 G`** · 0 alerts · `vL 31.45 / aL 37.48 dB` · `SSIM 0.8956` · 热态快 Omni **10.3×** |
-| **R2VA 5 图雨夜**（135,039 tokens） | xGen BF16 基线（`R0`） | 977.87 s | 56.10 s | 28.92 / 30.93 GiB | Golden Ref（Qwen 5 图流式 `57.62 s`） |
-| **R2VA 5 图雨夜**（135,039 tokens） | **xGen S9 全栈优化（`R2b` 推荐）** | **305.2–329.5 s** / **~288 s** | **15.61–15.90 s**（**3.56×**） | 50.41 / 51.95 GiB | **`11/11 G`** · 0 melt · `vL 32.21 / aL 43.49 dB` · `mid_corr 0.992` · 热态提速 **3.40×** |
+#### 1) 完整双分辨率实测表（`540p 896×512` & `720p 1280×720` · 同进程 S9 实测）
+
+| 分辨率 | 任务模式 | Tokens | Qwen3.5 TP8 | Step 1 (BF16 FA) | 稳态单步 (PV7) | 去噪耗时 | VAE8 解码 | **端到端 E2E** | 峰值 Alloc / Res (Rank 0) | 相对 BF16 基线加速 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`540p`** | **T2VA（冷态首请）** | 114,983 | 13.40 s | 33.24 s | 12.99 s | 230.05 s | 2.67 s | **248.23 s** | 49.73 / 51.36 GiB | **3.53×** vs S0（**9.44×** vs Omni） |
+| **`540p`** | **T2VA（热态实测）** | 114,983 | 4.35 s | 23.87 s | **12.98 s** | 220.08 s | 2.29 s | **228.23 s** | 50.02 / 51.49 GiB | **3.84×** vs S0（**10.27×** vs Omni） |
+| **`540p`** | **I2VA（首帧图）** | 115,222 | 5.08 s | 23.17 s | **13.10 s** | 220.88 s | 2.21 s | **235.50 s** | 52.64 / 54.01 GiB | **3.71×** vs BF16（`874.32 s`） |
+| **`540p`** | **R2VA 雨夜单图** | 118,719 | 5.44 s | 24.43 s | **13.38 s** | 226.91 s | 2.20 s | **236.30 s** | 52.73 / 54.26 GiB | — |
+| **`540p`** | **R2VA 雨夜 5 图** | 135,039 | 10.14 s | 30.68 s | **15.89 s** | 271.85 s | 2.93 s | **292.74 s** | 51.84 / 52.21 GiB | **3.34×** vs R0（`977.87 s`） |
+| **`720p`** | **T2VA** | 228,887 | 8.97 s | 80.99 s | **37.12 s** | 644.23 s | 4.19 s | **660.33 s** | 39.87 / 43.68 GiB | 全量命中 VcLaser v6（`<=262K`） |
+| **`720p`** | **I2VA（首帧图）** | 229,126 | 5.29 s | 79.96 s | **37.18 s** | 644.72 s | 3.86 s | **659.51 s** | 42.78 / 45.99 GiB | 全量命中 VcLaser v6（`<=262K`） |
+| **`720p`** | **R2VA 雨夜单图** | 232,623 | 6.01 s | 82.40 s | **38.48 s** | 667.25 s | 3.83 s | **679.82 s** | 42.95 / 44.96 GiB | 全量命中 VcLaser v6（`<=262K`） |
+| **`720p`** | **R2VA 雨夜 5 图** | 248,943 | 10.46 s | 94.06 s | **43.27 s** | 750.96 s | 4.09 s | **791.46 s** | 40.79 / 43.91 GiB | 含 5 图并行 RefVAE `23.41 s` |
+
+> **注**：`Step 1`（内部 `step 0`）因开启精度护栏 `MAGI2_VCLASER_MIN_STEP=1` 强制走 100% 精确 BF16 FlashAttention；`Step 2–3` 走 8-bit `PV8`；`Step 4–16` 走 7-bit `PV7 + KGROUP=32`。`540p` 批次设 `MAGI2_HBM_RESERVE_GIB=16.0`（21 层常驻），`720p` 批次设 `MAGI2_HBM_RESERVE_GIB=30.0`（14 层常驻）。
+
+#### 2) H3 Gate-1 / Gate-2 精度审计汇总（`540p · 25fps · 10s · SP8 · seed=42`，对比同机 BF16 Golden Ref）
+
+| 场景 | 方案 | `vLat / aLat PSNR` | `SSIM` | `Sharp / HF` | 色彩 `C* / L_std` | 音频 `mid_corr` | Gate-1 / Gate-2 结论 |
+|---|---|---:|---:|---:|---:|---:|---|
+| **T2VA**（114,983 tokens） | xGen BF16 (`S0`, 877.25s) vs Omni BF16 (2,344s) | — | 0.8429 | 0.896× / 0.947× | 1.001× / 1.003× | 0.9986 | 跨框架全绿 · 0 alerts · 快 Omni `2.67×` |
+| **T2VA**（114,983 tokens） | **xGen S9 全栈优化** vs `S0` | **31.45 / 37.48 dB** | **0.8956** | 0.978× / 1.018× | 0.978× / 0.970× | 0.9662 | **`11/11 G`** · 0 melt · 0 alerts · Gate-2 PASS |
+| **R2VA 5 图雨夜**（135,039 tokens） | **xGen S9 全栈优化 (`R2b`)** vs `R0` | **32.21 / 43.49 dB** | **0.8069** | 1.008× / 1.023× | 0.981× / 0.998× | 0.992+ | **`11/11 G`** · 0 melt · 0 alerts · Gate-2 PASS |
 
 <a id="magi2-910b3-launch"></a>
 ### 启动脚本与多模式运行说明（T2VA / I2VA / R2VA）
@@ -48,7 +64,7 @@ export MODEL_PATH=/path/to/MAGI-2-482B       # 指向官方 sand-ai/MAGI-2 权�
 | **R2VA**（多参考图/视频/音频） | [`infer_magi2_482b_910b3_r2va.sh`](example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_r2va.sh) | 需提供 `PROMPT_FILE`（或 `PROMPT`）+ `REFERENCE_IMAGES`（或 `REFERENCE_GROUPS` JSON） | `MODEL_PATH=$MODEL_PATH PROMPT_FILE=/path/prompt.txt REFERENCE_IMAGES="/path/ref01.png /path/ref02.png" bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_r2va.sh` |
 | **纯无损 BF16 基线** | [`infer_magi2_482b_910b3_sp8.sh`](example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8.sh) | `TASK_TYPE=t2va\|i2va\|r2va` + 对应输入（不启用量化与 VcLaser，作精度真值对照） | `MODEL_PATH=$MODEL_PATH TASK_TYPE=t2va PROMPT_FILE=example/diffusers/assets/magi2_482b/sample_enhanced_t2v.json bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8.sh` |
 
-- **常用可调环境变量**：`RESOLUTION=540p|720p`（脚本自动按分辨率与任务设置 `MAGI2_HBM_RESERVE_GIB`：`540p` T2VA/I2VA `14.0` / R2VA `16.0` / `720p` `28.0`）、`FPS=25|12.5`、`CLIP_SECONDS=10`、`SEED=42`、`OUTPUT_DIR` / `SAVE_PATH`；如需开启第三方 OpenAI 兼容 PE，设置 `ENHANCE_PROMPT=1` 及 `MAGI2_PE_API_KEY` / `MAGI2_PE_BASE_URL` / `MAGI2_PE_MODEL`。
+- **常用可调环境变量**：`RESOLUTION=540p|720p`（脚本自动按分辨率与任务设置 `MAGI2_HBM_RESERVE_GIB`：`540p` T2VA/I2VA `14.0` / R2VA `16.0` / `720p` `30.0`）、`FPS=25|12.5`、`CLIP_SECONDS=10`、`SEED=42`、`OUTPUT_DIR` / `SAVE_PATH`；如需开启第三方 OpenAI 兼容 PE，设置 `ENHANCE_PROMPT=1` 及 `MAGI2_PE_API_KEY` / `MAGI2_PE_BASE_URL` / `MAGI2_PE_MODEL`。
 - **统一 xGen CLI 入口（`example/diffusers/infer.py --model MAGI-2`）** 与 **多卡 HTTP 服务（`server/video/magi2_482b_server.py`）**：
 
 ```bash

@@ -1,6 +1,6 @@
-# MAGI-2 正式版 482B（xGen V0.7.4 完整适配）
+# MAGI-2 正式版 482B（xGen V0.7.5 完整适配与 910B3 全栈优化）
 
-本分支从 xGen `V0.7.4`（`48bef08`）切出，完整适配 [SandAI-org/MAGI-2](https://github.com/SandAI-org/MAGI-2) 正式版 482B 模型（`sand-ai/MAGI-2`，非 Preview），覆盖以下能力：
+本分支从 xGen `V0.7.4`（`48bef08`）切出并演化为 `V0.7.5`，完整适配 [SandAI-org/MAGI-2](https://github.com/SandAI-org/MAGI-2) 正式版 482B 模型（`sand-ai/MAGI-2`，非 Preview），覆盖以下能力：
 
 - **全模态生成**：`T2VA`（文生音视频）、`I2VA`（首帧图生音视频）、`R2VA`（多参考图/参考视频/参考音频联合条件生成，`ref_1..ref_N` 槽位）。
 - **Prompt Enhancement（PE）与任意第三方 API 接入**：内置官方 `t2v.md` / `i2v.md` 提示词模板、Strict JSON Schema 与确定性 `pe_markdown.render_markdown()`，支持通过环境变量或 CLI/HTTP 参数接入**任意 OpenAI 兼容第三方 LLM/VLM API**（`auto` 模式下自动降级 `json_schema -> json_object -> none` 并剥离 Markdown 代码块）；R2VA 或未配置 Key 时自动跳过。
@@ -77,7 +77,7 @@ REFERENCE_IMAGES="/path/to/ref01.png /path/to/ref02.png /path/to/ref03.png /path
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 torchrun --standalone --nproc-per-node=8 example/diffusers/infer_magi2_482b.py \
   --device npu --sp 8 --block-prefetch --text-encoder-mode npu-stream \
-  --model-path /home/models/MAGI-2-482B \
+  --model-path /path/to/MAGI-2-482B \
   --task-type t2va --resolution 540p --fps 12.5 --seconds 10 --seed 42 \
   --prompt-file example/diffusers/assets/magi2_482b/sample_enhanced_t2v.json \
   --save-path outputs/magi2_482b/t2va_10s.mp4
@@ -89,7 +89,7 @@ torchrun --standalone --nproc-per-node=8 example/diffusers/infer_magi2_482b.py \
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 torchrun --standalone --nproc-per-node=8 example/diffusers/infer_magi2_482b.py \
   --device npu --sp 8 --block-prefetch --text-encoder-mode npu-stream \
-  --model-path /home/models/MAGI-2-482B \
+  --model-path /path/to/MAGI-2-482B \
   --task-type i2va --resolution 540p --fps 12.5 --seconds 10 --seed 42 \
   --prompt-file example/diffusers/assets/magi2_482b/sample_000.txt \
   --image example/diffusers/assets/magi2_482b/sample_000.jpeg \
@@ -104,7 +104,7 @@ torchrun --standalone --nproc-per-node=8 example/diffusers/infer_magi2_482b.py \
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 torchrun --standalone --nproc-per-node=8 example/diffusers/infer_magi2_482b.py \
   --device npu --sp 8 --block-prefetch --text-encoder-mode npu-stream \
-  --model-path /home/models/MAGI-2-482B \
+  --model-path /path/to/MAGI-2-482B \
   --task-type r2va --resolution 540p --fps 12.5 --seconds 10 --seed 42 \
   --prompt "ref_1 walks along the glowing coastline while the atmospheric waves and mood from ref_2 fill the background." \
   --reference-images example/diffusers/assets/magi2_482b/sample_000.jpeg \
@@ -116,7 +116,7 @@ torchrun --standalone --nproc-per-node=8 example/diffusers/infer_magi2_482b.py \
 
 ```bash
 torchrun --standalone --nproc-per-node=8 example/diffusers/infer.py \
-  --model MAGI-2 --pretrained_model_name_or_path /home/models/MAGI-2-482B \
+  --model MAGI-2 --pretrained_model_name_or_path /path/to/MAGI-2-482B \
   --task_type t2va --sp 8 --magi2_block_prefetch \
   --magi2_resolution 540p --magi2_fps 12.5 --magi2_seconds 10 \
   --prompt-file example/diffusers/assets/magi2_482b/sample_enhanced_t2v.json \
@@ -150,7 +150,7 @@ torchrun --standalone --nproc-per-node=8 example/diffusers/infer_magi2_482b.py \
 ```bash
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 torchrun --standalone --nproc-per-node=8 server/video/magi2_482b_server.py \
-  --device npu --sp 8 --block-prefetch --model-path /home/models/MAGI-2-482B \
+  --device npu --sp 8 --block-prefetch --model-path /path/to/MAGI-2-482B \
   --host 0.0.0.0 --port 8080 --output-dir outputs/magi2_server
 ```
 
@@ -173,15 +173,20 @@ OMP_NUM_THREADS=1 python -m pytest -q tests/magi2_482b
 ```
 
 - **单测与边界回归**：MAGI-2 适配/优化单测（含 [test_optimizations.py](../tests/magi2_482b/test_optimizations.py)）+ xGen 架构/边界回归，共 **76/76 passed**（0 failed）；41 分片 / 856 张量元数据校验全过。
-- **8× Ascend 910B3（64 GiB/卡 · SP8 · 10 秒 `540p · 25fps` · 零 Cache / 零稀疏 / 音频全精度）实测记录**：
+- **8× Ascend 910B3（64 GiB/卡 · SP8 · 10 秒 `25fps` · 零 Cache / 零稀疏 / 音频全精度）S9 完整双分辨率实测**：
 
-| 任务 & 配置 | 端到端耗时（冷 / 热估算） | 稳态单步 | 峰值 Alloc/Res | H3 Gate-1 / Gate-2 审计 |
-|---|---:|---:|---:|---|
-| **T2VA BF16 基线 (`S0`)** | **877.25 s** | `52.5 s` | `25.1 / 26.7 GiB` | Golden Ref（对 vLLM-Omni 2,344s：`SSIM=0.843 G`、快 `2.67×`） |
-| **T2VA 全栈优化 (`S9` · 推荐)** | **250.7–288.1 s** / **~228 s** | **`12.71–12.98 s`**（**4.1×**） | `51.6 / 53.0 GiB` | **`11/11 G`** · `0 alerts` · `vLat 31.45 / aLat 37.48 dB` · `SSIM 0.8956` · `C* 0.978×` · 热态快 Omni **10.3×** |
-| **R2VA 5 图雨夜 BF16 基线 (`R0`)** | **977.87 s** | `56.1 s` | `28.9 / 30.9 GiB` | Golden Ref（`135,039 tokens`，Qwen 5 图 `57.6s`） |
-| **R2VA 5 图雨夜全栈优化 (`R2b` · 推荐)** | **305.2–329.5 s** / **~288 s** | **`15.61–15.90 s`**（**3.56×**） | `50.4 / 52.0 GiB` | **`11/11 G`** · `0 melt` · `0 alerts` · `vLat 32.21 / aLat 43.49 dB` · `mid_corr 0.992` · 热态提速 **3.40×** |
-| **I2VA BF16 基线**（官方 `sample_000`） | **874.32 s** | `52.5 s` | `28.0 / 29.8 GiB` | 44.1 kHz 立体声 + 精确 10.00s + 有限潜空间 |
+| 分辨率 | 任务 & 配置 | Tokens | Qwen3.5 TP8 | Step 1 (BF16 FA) | 稳态单步 | VAE8 解码 | 端到端耗时 | 峰值 Alloc/Res | 精度 / 加速备注 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `540p` | T2VA BF16 基线 (`S0`) | 114,983 | 22.3 s | — | 52.50 s | — | **877.25 s** | 25.1 / 26.7 GiB | Golden Ref（对 Omni 2,344s：`SSIM 0.843 G`、快 `2.67×`） |
+| `540p` | **T2VA S9（冷 / 热实测）** | 114,983 | 13.40 / 4.35 s | 33.24 / 23.87 s | **12.98 s** | 2.29 s | **248.23 / 228.23 s** | 50.0 / 51.5 GiB | **`11/11 G`** · `vL 31.45 / aL 37.48 dB` · **3.84× vs S0 / 10.27× vs Omni** |
+| `540p` | **I2VA S9**（`sample_000`） | 115,222 | 5.08 s | 23.17 s | **13.10 s** | 2.21 s | **235.50 s** | 52.6 / 54.0 GiB | **3.71×** vs BF16 基线（`874.32 s`） |
+| `540p` | **R2VA S9 雨夜单图** | 118,719 | 5.44 s | 24.43 s | **13.38 s** | 2.20 s | **236.30 s** | 52.7 / 54.3 GiB | `ref01.png` 单图参考 |
+| `540p` | R2VA 5 图雨夜 BF16 基线 (`R0`) | 135,039 | 57.62 s | — | 56.10 s | — | **977.87 s** | 28.9 / 30.9 GiB | Golden Ref |
+| `540p` | **R2VA S9 雨夜 5 图** | 135,039 | 10.14 s | 30.68 s | **15.89 s** | 2.93 s | **292.74 s** | 51.8 / 52.2 GiB | **`11/11 G`** · `vL 32.21 / aL 43.49 dB` · **3.34× vs R0** |
+| `720p` | **T2VA S9** | 228,887 | 8.97 s | 80.99 s | **37.12 s** | 4.19 s | **660.33 s** | 39.9 / 43.7 GiB | `HBM_RESERVE=30 GiB` · 14 层常驻 · 全量命中 VcLaser v6 |
+| `720p` | **I2VA S9**（`sample_000`） | 229,126 | 5.29 s | 79.96 s | **37.18 s** | 3.86 s | **659.51 s** | 42.8 / 46.0 GiB | 全量命中 VcLaser v6 |
+| `720p` | **R2VA S9 雨夜单图** | 232,623 | 6.01 s | 82.40 s | **38.48 s** | 3.83 s | **679.82 s** | 43.0 / 45.0 GiB | 全量命中 VcLaser v6 |
+| `720p` | **R2VA S9 雨夜 5 图** | 248,943 | 10.46 s | 94.06 s | **43.27 s** | 4.09 s | **791.46 s** | 40.8 / 43.9 GiB | 含 5 图并行 RefVAE `23.41 s` · 全量命中 VcLaser v6 |
 
 更多跨框架（vLLM-Omni / SGLang）精度与性能对比见 [MAGI2-482B-BENCHMARK-AND-PRECISION.md](MAGI2-482B-BENCHMARK-AND-PRECISION.md)。
 

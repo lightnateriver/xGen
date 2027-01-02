@@ -1,0 +1,5 @@
+kernels/dense_fa/build/
+kernels/dense_fa/*/build/
+*.so
+*.o
+__pycache__/

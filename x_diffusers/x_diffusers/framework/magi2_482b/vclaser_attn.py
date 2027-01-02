@@ -28,9 +28,25 @@ _LOAD_FAILED: bool = False
 _MAGIC_CACHE: dict[tuple[int, int, int, torch.device], torch.Tensor] = {}
 _DUMMY_QI_CACHE: dict[tuple[int, torch.device], torch.Tensor] = {}
 
-_DEFAULT_GAIN_LIB = "/workspace/vc-attention-bench/build/mindie_laser_gain_head_cache/libvc_laser_gain_head_cache.so"
-_DEFAULT_BRIDGE_LIB = "/workspace/vc-attention-bench/build/mindie_laser_quant_pv_runtime_cores_bridge/libvc_laser_quant_pv_runtime_cores_bridge.so"
-_DEFAULT_F5_LIB = "/workspace/h3-v073-dit-revalidate-20261217-exp355-b3-r31/fusion-build/libh3_quanta2a_ops.so"
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _resolve_lib(env_key: str, *rel_candidates: str) -> Optional[str]:
+    direct = os.environ.get(env_key, "").strip()
+    if direct and Path(direct).is_file():
+        return direct
+    for root_env in ("XGEN_H3_NPU_DIR", "XGEN_VC_BUILD_DIR"):
+        base = os.environ.get(root_env, "").strip()
+        if base:
+            for rel in rel_candidates:
+                cand = Path(base) / rel
+                if cand.is_file():
+                    return str(cand)
+    for rel in rel_candidates:
+        cand = _REPO_ROOT / rel
+        if cand.is_file():
+            return str(cand)
+    return None
 
 
 def set_current_step(step: int) -> None:
@@ -60,17 +76,33 @@ def _ensure_loaded() -> bool:
     if _LOAD_FAILED:
         return False
     try:
-        gain_lib = os.environ.get("MAGI2_VCLASER_GAIN_LIB", _DEFAULT_GAIN_LIB)
-        bridge_lib = os.environ.get("MAGI2_VCLASER_BRIDGE_LIB", _DEFAULT_BRIDGE_LIB)
-        f5_lib = os.environ.get("H3_QUANTA2A_OPS_LIBRARY", _DEFAULT_F5_LIB)
-        for p in (gain_lib, bridge_lib, f5_lib):
-            if not Path(p).is_file():
-                raise FileNotFoundError(f"Missing VcLaser library: {p}")
         if not hasattr(torch.ops, "vc_laser_gain_head_cache") or not hasattr(torch.ops.vc_laser_gain_head_cache, "build_gains"):
+            gain_lib = _resolve_lib(
+                "MAGI2_VCLASER_GAIN_LIB",
+                "build/h3-npu/vc-attention/build/mindie_laser_gain_head_cache/libvc_laser_gain_head_cache.so",
+                "mindie_laser_gain_head_cache/libvc_laser_gain_head_cache.so",
+            )
+            if not gain_lib:
+                raise FileNotFoundError("Set MAGI2_VCLASER_GAIN_LIB or source build/h3-npu/env.sh")
             torch.ops.load_library(gain_lib)
         if not hasattr(torch.ops, "vc_laser_quant_pv_runtime_cores") or not hasattr(torch.ops.vc_laser_quant_pv_runtime_cores, "la"):
+            bridge_lib = _resolve_lib(
+                "MAGI2_VCLASER_BRIDGE_LIB",
+                "build/h3-npu/vc-attention/build/mindie_laser_quant_pv_runtime_cores_bridge/libvc_laser_quant_pv_runtime_cores_bridge.so",
+                "mindie_laser_quant_pv_runtime_cores_bridge/libvc_laser_quant_pv_runtime_cores_bridge.so",
+            )
+            if not bridge_lib:
+                raise FileNotFoundError("Set MAGI2_VCLASER_BRIDGE_LIB or source build/h3-npu/env.sh")
             torch.ops.load_library(bridge_lib)
         if not hasattr(torch.ops, "h3_quanta2a_ops") or not hasattr(torch.ops.h3_quanta2a_ops, "post_a2a_unpack_vq_int8v5_uneven"):
+            f5_lib = _resolve_lib(
+                "H3_QUANTA2A_OPS_LIBRARY",
+                "build/h3-npu/lib/libh3_quanta2a_ops.so",
+                "x_base/x_base/operator/npu_fusion/f5_quanta2a/build/libh3_quanta2a_ops.so",
+                "libh3_quanta2a_ops.so",
+            )
+            if not f5_lib:
+                raise FileNotFoundError("Set H3_QUANTA2A_OPS_LIBRARY or run tools/build_h3_optimizations.sh")
             torch.ops.load_library(f5_lib)
         _LOADED = True
         return True

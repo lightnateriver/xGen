@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 
-MODEL_PATH="${MODEL_PATH:-/home/models/MAGI-2-482B}"
+MODEL_PATH="${MODEL_PATH:-${MAGI2_CKPT_ROOT:-${REPO_ROOT}/ckpt}}"
 TASK_TYPE="${TASK_TYPE:-t2va}"           # t2va | i2va | r2va | auto
 RESOLUTION="${RESOLUTION:-540p}"         # 540p | 720p
 ASPECT_RATIO="${ASPECT_RATIO:-16:9}"

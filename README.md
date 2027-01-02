@@ -1,11 +1,66 @@
 # xGen
 
-xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令行、HTTP 和集成适配。MiniMax-H3 支持文字、首尾帧及图片/视频/音频参考生成；H3-Image 提供独立的图像生成与编辑。
+xGen 是面向 NVIDIA GPU 和昇腾 NPU 的音视频生成引擎，提供命令行、HTTP 和集成适配。V0.7.5 新增 **Ascend 910B3 × MAGI-2 (482B)** 全模态音视频支持（T2VA / I2VA / R2VA）；MiniMax-H3 支持文字、首尾帧及图片/视频/音频参考生成；H3-Image 提供独立的图像生成与编辑。
 
-[V0.7.4 · 950 DT 八卡](#h3-950dt) · [950 DT Agent 交接](docs/H3-NPU-950DT-V074-HANDOFF.md) · [精度质检工具包](tools/h3_qc/README.md) · [V0.7.3 · 910B3 八卡](#h3-results) · [H3-Image 单卡](#h3-image-sp1) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
+[V0.7.5 · 910B3 × MAGI-2](#magi2-910b3) · [V0.7.4 · 950 DT 八卡](#h3-950dt) · [950 DT Agent 交接](docs/H3-NPU-950DT-V074-HANDOFF.md) · [精度质检工具包](tools/h3_qc/README.md) · [V0.7.3 · 910B3 八卡](#h3-results) · [H3-Image 单卡](#h3-image-sp1) · [xGen 架构](#xgen-architecture) · [Omni 接入架构](#h3-backend) · [其他平台与任务](#快速开始) · [文档目录](docs/README.md)
 
+**首次在 8 × Ascend 910B3 上部署 MAGI-2（V0.7.5）**　[安装依赖与编译 5 个 Ascend C 融合算子](tools/build_magi2_910b3_ops.sh) → [T2VA / I2VA / R2VA 一键启动](#magi2-910b3-launch) → [完整架构、PE 与基准说明](docs/MAGI2-482B.md)。
 **首次在 8 × Ascend 950 DT 上部署（V0.7.4）**　[编译 950 DT 融合算子与三档启动](docs/H3-NPU-950DT-V074-HANDOFF.md) → [标准扩写测试用例集（已随仓库发布）](benchmarks/h3_950dt_inputs/manifest_v2.json) → [量化与多模态精度质检](tools/h3_qc/README.md)。
 **首次在 8 × 910B3 上部署（V0.7.3）**　[离线安装 VC 和八个融合库](docs/H3-VC-INSTALL.md) → [制表与启动](#h3-standalone) → [五图性能配置与验收](docs/H3-NPU-BEST-CONFIG.md)。标准输入单独交付，仓库只提供哈希。
+
+<a id="magi2-910b3"></a>
+## V0.7.5 · Ascend 910B3 × MAGI-2 (482B) 全模态支持与全栈优化
+
+在 **8 × Ascend 910B3（64 GiB/卡，CANN 9.1，PyTorch 2.10）** 上，V0.7.5 完整适配正式版 **MAGI-2 (482B)**（`sand-ai/MAGI-2`），覆盖 **T2VA / I2VA / R2VA** 全模态音画同步生成与任意第三方 OpenAI 兼容 Prompt Enhancement（默认关闭）。全部优化严格遵守三条底线：**零 DiT Cache / 跳步、100% 稠密注意力（零稀疏）、音频 VAE（EAR-VAE）及 DiT 音频切片全程 FP32/BF16**，且每步均经 [`tools/h3_qc/h3_quant_audit.py`](tools/h3_qc/README.md) v2.2 Gate-1 定量门禁与 Gate-2 视觉/频谱复核通过。
+
+[![MAGI-2 482B 8× Ascend 910B3 10s T2VA 延迟瀑布图](docs/assets/magi2-910b3-t2va-waterfall.svg)](docs/assets/magi2-910b3-t2va-waterfall.svg)
+
+### 8 × Ascend 910B3 核心优化与实测结果（`540p · 25 fps · 10.0s · 16 steps · SP8 · seed=42`）
+
+- **全栈优化栈（S9 统一版）**：`DirectBlockPrefetch` 直通 H2D + 自适应常驻层（21–22/40 层常驻，PCIe H2D stall 仅 `2.0–2.1 ms / 0.01%`）+ 41 分片锁步在线 W8A8（36 MoE + 304 非音频线性层，`AUDIO` 切片强制 BF16）+ 稠密 **VcLaser v6 + 融合 FP32 Attention Sink**（`MIN_STEP=1`，单核 `2.39×`）+ 无损通信-计算异步掩盖（Level-1 Profiler 实证 HCCL 掩盖率 **`0% → 48.6%`**，`630.9 ms/step`）+ **5 个自研 `dav-2201` Ascend C 融合算子**（`quant_q_b128` `10.18×`、双项补偿 `W_hi+W_lo` `row_rstd_bf16` `5.03×`、`attn_gate_unperm` `3.68×`、`mhc_sinkhorn_pre_mix` `3.32×`、稠密 `clipped_swiglu_quant` `1.10×`）+ `Qwen3.5-27B TP8/DP ViT` + 并行 Wan2.2 参考 VAE + `Turbo-VAED VAE8` HCCS 聚合解码（`2.16–2.52 s`）。
+
+| 场景（10s · `540p 25fps` · SP8） | 方案 | 端到端耗时（冷 / 热估） | 稳态单步 | 峰值 Alloc / Res | H3 Gate-1 / Gate-2 精度审计 |
+|---|---|---:|---:|---:|---|
+| **T2VA**（114,983 tokens） | 原生 vLLM-Omni BF16（同机参考） | 2,344.0 s | ~143.0 s | — | 跨框架对齐基线 |
+| **T2VA**（114,983 tokens） | xGen BF16 基线（`S0`） | 877.25 s | 52.50 s | 25.07 / 26.70 GiB | Golden Ref（对 Omni `SSIM 0.8429 G`、快 `2.67×`） |
+| **T2VA**（114,983 tokens） | **xGen S9 全栈优化（推荐）** | **250.7–288.1 s** / **~228 s** | **12.71–12.98 s**（**4.1×**） | 51.62 / 53.00 GiB | **`11/11 G`** · 0 alerts · `vL 31.45 / aL 37.48 dB` · `SSIM 0.8956` · 热态快 Omni **10.3×** |
+| **R2VA 5 图雨夜**（135,039 tokens） | xGen BF16 基线（`R0`） | 977.87 s | 56.10 s | 28.92 / 30.93 GiB | Golden Ref（Qwen 5 图流式 `57.62 s`） |
+| **R2VA 5 图雨夜**（135,039 tokens） | **xGen S9 全栈优化（`R2b` 推荐）** | **305.2–329.5 s** / **~288 s** | **15.61–15.90 s**（**3.56×**） | 50.41 / 51.95 GiB | **`11/11 G`** · 0 melt · `vL 32.21 / aL 43.49 dB` · `mid_corr 0.992` · 热态提速 **3.40×** |
+
+<a id="magi2-910b3-launch"></a>
+### 启动脚本与多模式运行说明（T2VA / I2VA / R2VA）
+
+**1. 安装依赖与编译 MAGI-2 910B3 融合算子**（CANN 9.1+、PyTorch 2.10、`transformers==5.17.0`；VcLaser 基础库沿用下方 [910B3 离线安装](docs/H3-VC-INSTALL.md)）：
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+python -m pip install -r x_diffusers/requirements-magi2-482b.txt
+bash tools/build_magi2_910b3_ops.sh          # 编译 libmagi2_fused_ops.so -> build/magi2-npu/
+export MODEL_PATH=/path/to/MAGI-2-482B       # 指向官方 sand-ai/MAGI-2 权重目录
+```
+
+**2. 按模式一键启动（8 × 910B3 优化版，默认 `540p · 25fps · 10s`，可通过 `RESOLUTION=720p` 切换 720p）**：
+
+| 模式 | 专用启动脚本 | 必填 / 默认输入 | 一键命令示例 |
+|---|---|---|---|
+| **T2VA**（文生音视频） | [`infer_magi2_482b_910b3_t2va.sh`](example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_t2va.sh) | 默认内置官方 `sample_enhanced_t2v.json`；可用 `PROMPT` 或 `PROMPT_FILE` 覆盖 | `MODEL_PATH=$MODEL_PATH bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_t2va.sh` |
+| **I2VA**（首帧图生音视频） | [`infer_magi2_482b_910b3_i2va.sh`](example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_i2va.sh) | 默认内置官方 `sample_000.txt` + `sample_000.jpeg`；可用 `IMAGE_PATH` / `PROMPT_FILE` 覆盖 | `MODEL_PATH=$MODEL_PATH bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_i2va.sh` |
+| **R2VA**（多参考图/视频/音频） | [`infer_magi2_482b_910b3_r2va.sh`](example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_r2va.sh) | 需提供 `PROMPT_FILE`（或 `PROMPT`）+ `REFERENCE_IMAGES`（或 `REFERENCE_GROUPS` JSON） | `MODEL_PATH=$MODEL_PATH PROMPT_FILE=/path/prompt.txt REFERENCE_IMAGES="/path/ref01.png /path/ref02.png" bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_r2va.sh` |
+| **纯无损 BF16 基线** | [`infer_magi2_482b_910b3_sp8.sh`](example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8.sh) | `TASK_TYPE=t2va\|i2va\|r2va` + 对应输入（不启用量化与 VcLaser，作精度真值对照） | `MODEL_PATH=$MODEL_PATH TASK_TYPE=t2va PROMPT_FILE=example/diffusers/assets/magi2_482b/sample_enhanced_t2v.json bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8.sh` |
+
+- **常用可调环境变量**：`RESOLUTION=540p|720p`（脚本自动按分辨率与任务设置 `MAGI2_HBM_RESERVE_GIB`：`540p` T2VA/I2VA `14.0` / R2VA `16.0` / `720p` `28.0`）、`FPS=25|12.5`、`CLIP_SECONDS=10`、`SEED=42`、`OUTPUT_DIR` / `SAVE_PATH`；如需开启第三方 OpenAI 兼容 PE，设置 `ENHANCE_PROMPT=1` 及 `MAGI2_PE_API_KEY` / `MAGI2_PE_BASE_URL` / `MAGI2_PE_MODEL`。
+- **统一 xGen CLI 入口（`example/diffusers/infer.py --model MAGI-2`）** 与 **多卡 HTTP 服务（`server/video/magi2_482b_server.py`）**：
+
+```bash
+torchrun --standalone --nproc-per-node=8 example/diffusers/infer.py \
+  --model MAGI-2 --pretrained_model_name_or_path "$MODEL_PATH" \
+  --task_type t2va --sp 8 --magi2_block_prefetch \
+  --magi2_resolution 540p --magi2_fps 25 --magi2_seconds 10 \
+  --prompt_file example/diffusers/assets/magi2_482b/sample_enhanced_t2v.json \
+  --save_path outputs/magi2_482b/t2va_10s.mp4
+```
+
+更多权重目录布局、第三方 PE 接入、显存预算与跨框架（vLLM-Omni / SGLang）精度性能对照见 [MAGI-2 (482B) 完整指南](docs/MAGI2-482B.md) 与 [跨框架精度与性能对比](docs/MAGI2-482B-BENCHMARK-AND-PRECISION.md)。
 
 <a id="h3-950dt"></a>
 ## V0.7.4 · MiniMax-H3 Ascend 950 DT 八卡支持与实测

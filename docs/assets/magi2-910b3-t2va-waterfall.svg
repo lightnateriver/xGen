@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="568" viewBox="0 0 1200 568" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">MAGI-2 (482B) 10s T2VA Latency Waterfall on 8x Ascend 910B3</title>
+  <desc id="desc">Light-theme horizontal bar chart showing end-to-end 10-second 540p 25fps SP8 T2VA latency optimization waterfall on 8x Ascend 910B3 from vLLM-Omni BF16 (2344.0s) and xGen BF16 Base S0 (877.2s) down to S9 Final Warm (228.0s).</desc>
+  <style>
+    text { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; }
+    .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+  </style>
+
+  <!-- Outer light card matching xgen-architecture.svg -->
+  <rect x="1" y="1" width="1198" height="566" rx="20" fill="#F7FAFE" stroke="#D2DFEA" stroke-width="1.6"/>
+
+  <!-- Header -->
+  <text x="36" y="46" font-size="22" font-weight="700" fill="#142E46">1. Latency Waterfall Charts (End-to-End 10s Generation on 8× Ascend 910B3)</text>
+  <text x="36" y="72" font-size="14" font-weight="500" fill="#425D76">Phase 1 · 10s T2VA (114,983 tokens · 540p · 25fps · SP8 · 16 steps · Zero Cache · 100% Dense · Audio FP32/BF16)</text>
+
+  <!-- Top-right champion summary pill -->
+  <rect x="878" y="24" width="286" height="44" rx="11" fill="#E2F7EF" stroke="#9EDCCD" stroke-width="1.4"/>
+  <text x="1021" y="44" text-anchor="middle" font-size="13.5" font-weight="700" fill="#07574F">S9 Final: 10.3× vs Omni · 3.85× vs S0</text>
+  <text x="1021" y="60" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0A816D">Steady 12.71–12.98s/step · H3 Gate-1 11/11 G</text>
+
+  <line x1="36" y1="89" x2="1164" y2="89" stroke="#D2DFEA" stroke-width="1.3"/>
+
+  <!-- Inner white plot card -->
+  <rect x="36" y="106" width="1128" height="422" rx="14" fill="#FFFFFF" stroke="#DCE7F2" stroke-width="1.3"/>
+
+  <!-- Vertical gridlines: x_left=272, x_right=1022, plot_w=750px for 0..2500s (0.30 px/s) -->
+  <g stroke="#EBF1F7" stroke-width="1">
+    <line x1="272" y1="126" x2="272" y2="494"/>
+    <line x1="422" y1="126" x2="422" y2="494"/>
+    <line x1="572" y1="126" x2="572" y2="494"/>
+    <line x1="722" y1="126" x2="722" y2="494"/>
+    <line x1="872" y1="126" x2="872" y2="494"/>
+    <line x1="1022" y1="126" x2="1022" y2="494"/>
+  </g>
+  <line x1="272" y1="494" x2="1022" y2="494" stroke="#CBD8E6" stroke-width="1.2"/>
+
+  <!-- X-axis ticks -->
+  <g font-size="12" fill="#5B748C" text-anchor="middle" class="mono">
+    <text x="272" y="513">0s</text>
+    <text x="422" y="513">500s</text>
+    <text x="572" y="513">1000s</text>
+    <text x="722" y="513">1500s</text>
+    <text x="872" y="513">2000s</text>
+    <text x="1022" y="513">2500s</text>
+  </g>
+
+  <!-- Highlight band for S9 Final -->
+  <rect x="48" y="454" width="1104" height="34" rx="7" fill="#ECFDF5" stroke="#B7EBD6" stroke-width="1"/>
+
+  <!-- 10 Waterfall Bars (row pitch = 36px, y0 = 132) -->
+  <!-- 1. vLLM-Omni BF16 (Ref): 2344.0s -> 703.2px -->
+  <text x="260" y="151" text-anchor="end" font-size="13.5" font-weight="600" fill="#425D76" class="mono">vLLM-Omni BF16 (Ref)</text>
+  <rect x="272" y="135" width="703.2" height="22" rx="5" fill="#94A3B8"/>
+  <text x="985" y="151" font-size="13.5" font-weight="700" fill="#334155" class="mono">2344.0s</text>
+  <text x="1055" y="151" font-size="12" font-weight="500" fill="#64748B">(1.00× ref)</text>
+
+  <!-- 2. S0 xGen BF16 Base: 877.2s -> 263.2px -->
+  <text x="260" y="187" text-anchor="end" font-size="13.5" font-weight="600" fill="#334155" class="mono">S0 xGen BF16 Base</text>
+  <rect x="272" y="171" width="263.2" height="22" rx="5" fill="#64748B"/>
+  <text x="545" y="187" font-size="13.5" font-weight="700" fill="#1E293B" class="mono">877.2s</text>
+  <text x="608" y="187" font-size="12" font-weight="500" fill="#475569">(1.00× S0 · 2.67× vs Omni)</text>
+
+  <!-- 3. S1 Lossless Kernels: 744.1s -> 223.2px -->
+  <text x="260" y="223" text-anchor="end" font-size="13.5" font-weight="600" fill="#1E3A5F" class="mono">S1 Lossless Kernels</text>
+  <rect x="272" y="207" width="223.2" height="22" rx="5" fill="#60A5FA"/>
+  <text x="505" y="223" font-size="13.5" font-weight="700" fill="#1E3A5F" class="mono">744.1s</text>
+  <text x="568" y="223" font-size="12" font-weight="500" fill="#425D76">(1.18× vs S0)</text>
+
+  <!-- 4. S2 DirectH2D+Res+NUMA: 425.1s -> 127.5px -->
+  <text x="260" y="259" text-anchor="end" font-size="13.5" font-weight="600" fill="#1E3A5F" class="mono">S2 DirectH2D+Res+NUMA</text>
+  <rect x="272" y="243" width="127.5" height="22" rx="5" fill="#3B82F6"/>
+  <text x="410" y="259" font-size="13.5" font-weight="700" fill="#1E3A5F" class="mono">425.1s</text>
+  <text x="473" y="259" font-size="12" font-weight="500" fill="#425D76">(2.06× vs S0)</text>
+
+  <!-- 5. S3 QwenTP8+VAE8: 408.5s -> 122.6px -->
+  <text x="260" y="295" text-anchor="end" font-size="13.5" font-weight="600" fill="#1E3A5F" class="mono">S3 QwenTP8+VAE8</text>
+  <rect x="272" y="279" width="122.6" height="22" rx="5" fill="#2563EB"/>
+  <text x="405" y="295" font-size="13.5" font-weight="700" fill="#1E3A5F" class="mono">408.5s</text>
+  <text x="468" y="295" font-size="12" font-weight="500" fill="#425D76">(2.15× vs S0)</text>
+
+  <!-- 6. S5a VcLaser+BF16MoE: 326.7s -> 98.0px -->
+  <text x="260" y="331" text-anchor="end" font-size="13.5" font-weight="600" fill="#0F3D5E" class="mono">S5a VcLaser+BF16MoE</text>
+  <rect x="272" y="315" width="98.0" height="22" rx="5" fill="#0EA5E9"/>
+  <text x="380" y="331" font-size="13.5" font-weight="700" fill="#0F3D5E" class="mono">326.7s</text>
+  <text x="443" y="331" font-size="12" font-weight="500" fill="#425D76">(2.69× vs S0)</text>
+
+  <!-- 7. S5b VcLaser+W8A8MoE: 262.8s -> 78.8px -->
+  <text x="260" y="367" text-anchor="end" font-size="13.5" font-weight="600" fill="#0F3D5E" class="mono">S5b VcLaser+W8A8MoE</text>
+  <rect x="272" y="351" width="78.8" height="22" rx="5" fill="#0284C7"/>
+  <text x="361" y="367" font-size="13.5" font-weight="700" fill="#0F3D5E" class="mono">262.8s</text>
+  <text x="424" y="367" font-size="12" font-weight="500" fill="#425D76">(3.34× vs S0 · 8.92× vs Omni)</text>
+
+  <!-- 8. S6 AsyncOverlap+ND: 250.7s -> 75.2px -->
+  <text x="260" y="403" text-anchor="end" font-size="13.5" font-weight="600" fill="#0E4F47" class="mono">S6 AsyncOverlap+ND</text>
+  <rect x="272" y="387" width="75.2" height="22" rx="5" fill="#0D9488"/>
+  <text x="357" y="403" font-size="13.5" font-weight="700" fill="#0E4F47" class="mono">250.7s</text>
+  <text x="420" y="403" font-size="12" font-weight="500" fill="#425D76">(3.50× vs S0 · 9.35× vs Omni)</text>
+
+  <!-- 9. S8b Stacked (Cold): 254.3s -> 76.3px -->
+  <text x="260" y="439" text-anchor="end" font-size="13.5" font-weight="600" fill="#0E4F47" class="mono">S8b Stacked (Cold)</text>
+  <rect x="272" y="423" width="76.3" height="22" rx="5" fill="#10B981"/>
+  <text x="358" y="439" font-size="13.5" font-weight="700" fill="#0E4F47" class="mono">254.3s</text>
+  <text x="421" y="439" font-size="12" font-weight="500" fill="#425D76">(3.45× vs S0 · 12.88s/step)</text>
+
+  <!-- 10. S9 Final (Warm Est.): 228.0s -> 68.4px -->
+  <text x="260" y="476" text-anchor="end" font-size="13.5" font-weight="700" fill="#065F46" class="mono">S9 Final (Warm Est.)</text>
+  <rect x="272" y="460" width="68.4" height="22" rx="5" fill="#0A816D"/>
+  <text x="350" y="476" font-size="14" font-weight="700" fill="#065F46" class="mono">228.0s</text>
+  <text x="415" y="476" font-size="12.5" font-weight="700" fill="#0A816D">(3.85× vs S0 · 10.3× vs Omni · W_hi+W_lo · 11/11 G)</text>
+
+  <!-- Footer footnote -->
+  <text x="36" y="551" font-size="12" fill="#5B748C">注：8× Ascend 910B3 (64 GiB) 同机实测；T2VA 10s (896×512, 25fps, 250 帧, 16 steps, seed=42, PE OFF)。S9 稳态单步 12.71–12.98s (4.1× vs S0)，5 图参考 R2VA 同步提速至 15.77s/step (3.56× vs R0)。</text>
+</svg>

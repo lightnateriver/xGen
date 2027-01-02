@@ -19,9 +19,10 @@ import torch
 
 _LOADED: bool = False
 _LOAD_FAILED: bool = False
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 _DEFAULT_LIB_CANDIDATES = (
-    "/workspace/xgen-magi2-v074-test/magi2_fused_ops_build/libmagi2_fused_ops.so",
-    str(Path(__file__).resolve().parents[4] / "x_base/x_base/operator/npu_fusion/magi2_ops/build/libmagi2_fused_ops.so"),
+    str(_REPO_ROOT / "build/magi2-npu/libmagi2_fused_ops.so"),
+    str(_REPO_ROOT / "x_base/x_base/operator/npu_fusion/magi2_ops/build/libmagi2_fused_ops.so"),
 )
 
 
@@ -44,7 +45,13 @@ def _ensure_loaded() -> bool:
             _LOADED = True
             return True
         env_path = os.environ.get("MAGI2_FUSED_OPS_LIB", "").strip()
-        candidates = [env_path] if env_path else list(_DEFAULT_LIB_CANDIDATES)
+        ops_dir = os.environ.get("XGEN_MAGI2_OPS_DIR", "").strip()
+        candidates = []
+        if env_path:
+            candidates.append(env_path)
+        if ops_dir:
+            candidates.append(str(Path(ops_dir) / "libmagi2_fused_ops.so"))
+        candidates.extend(_DEFAULT_LIB_CANDIDATES)
         lib_path = next((p for p in candidates if p and Path(p).is_file()), None)
         if lib_path is None:
             raise FileNotFoundError(f"libmagi2_fused_ops.so not found in {candidates}")

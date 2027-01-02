@@ -5,7 +5,7 @@ import torch
 
 
 class BlockPrefetch:
-    def __init__(self, holder, blocks, *, pin_memory=True):
+    def __init__(self, holder, blocks):
         self.holder = holder
         self.metrics = holder.metrics
         self.entries = [holder.subset(block) for block in blocks]
@@ -14,20 +14,15 @@ class BlockPrefetch:
             raise ValueError("Two-slot prefetch requires matching transformer block layouts")
         self.accelerator = getattr(torch, holder.backend)
         self.device = self.accelerator.current_device()
-        cpu = holder.backend == "cpu"
-        self.stream = self.accelerator.Stream() if cpu else self.accelerator.Stream(device=self.device)
+        self.stream = self.accelerator.Stream(device=self.device)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="refiner-h2d")
-        self.host = [[torch.empty_like(m, device="cpu", pin_memory=pin_memory and not cpu)
+        self.host = [[torch.empty_like(m, device="cpu", pin_memory=True)
                       for _, m in self.entries[0]] for _ in range(2)]
         self.buffers = None
         self.done = [None, None]
         self.futures = {}
-        self.loads = 0
-        self.loaded_bytes = 0
-        self._originals = []
         for index, block in enumerate(blocks):
             forward = block.forward
-            self._originals.append((block, forward))
             @functools.wraps(forward)
             def run(*args, _index=index, _forward=forward, **kwargs):
                 return self.run(_index, _forward, args, kwargs)
@@ -51,8 +46,6 @@ class BlockPrefetch:
                     target.copy_(source, non_blocking=True)
             ready = self.accelerator.Event()
             ready.record(self.stream)
-        self.loads += 1
-        self.loaded_bytes += size
         return ready
 
     def begin_step(self):
@@ -84,27 +77,14 @@ class BlockPrefetch:
                 tensor.data = master
 
     def end_step(self):
-        try:
-            for future in self.futures.values():
-                future.result().synchronize()
-        finally:
-            self.futures.clear()
-            for event in self.done:
-                if event is not None:
-                    event.synchronize()
+        for future in self.futures.values():
+            future.result()
+        self.futures.clear()
+        for event in self.done:
+            if event is not None:
+                event.synchronize()
 
     def release(self):
         self.end_step()
         self.buffers = None
         self.done = [None, None]
-
-    def close(self):
-        """Drain a pipeline, including a failed forward, and remove our wrappers."""
-        try:
-            self.release()
-        finally:
-            self.executor.shutdown(wait=True)
-            for block, forward in self._originals:
-                block.forward = forward
-            self._originals.clear()
-            self.host.clear()

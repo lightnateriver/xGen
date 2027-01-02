@@ -10,8 +10,6 @@ On Ascend NPU, supports:
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import functools
-from functools import lru_cache
-from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 
@@ -161,19 +159,111 @@ class DirectBlockPrefetch:
             self.host.clear()
 
 
-@lru_cache(maxsize=1)
-def _prefetch_class():
-    # A source checkout can use the shared file without importing x_base's unrelated
-    # FSDP, video and legacy Transformers dependencies into the Qwen environment.
-    project = Path(__file__).resolve().parents[3]
-    shared = project.parent / "x_base/x_base/infinite_vram/block_prefetch.py"
-    if project.name == "x_diffusers" and shared.is_file():
-        spec = spec_from_file_location("xgen_block_prefetch", shared)
-        module = module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module.BlockPrefetch
-    from x_base.infinite_vram.block_prefetch import BlockPrefetch
-    return BlockPrefetch
+class _PinnedBlockPrefetch:
+    """Self-contained two-slot host-staged prefetch (CPU tests & non-direct fallback)."""
+
+    def __init__(self, holder, blocks, *, pin_memory=True):
+        self.holder = holder
+        self.metrics = holder.metrics
+        self.entries = [holder.subset(block) for block in blocks]
+        layout = lambda entries: [(tuple(m.shape), m.dtype) for _, m in entries]
+        if any(layout(entries) != layout(self.entries[0]) for entries in self.entries):
+            raise ValueError("Two-slot prefetch requires matching transformer block layouts")
+        self.accelerator = getattr(torch, holder.backend)
+        self.device = self.accelerator.current_device()
+        cpu = holder.backend == "cpu"
+        self.stream = self.accelerator.Stream() if cpu else self.accelerator.Stream(device=self.device)
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="magi2-h2d")
+        self.host = [
+            [torch.empty_like(m, device="cpu", pin_memory=pin_memory and not cpu) for _, m in self.entries[0]]
+            for _ in range(2)
+        ]
+        self.buffers = None
+        self.done = [None, None]
+        self.futures = {}
+        self.loads = 0
+        self.loaded_bytes = 0
+        self._originals = []
+        for index, block in enumerate(blocks):
+            forward = block.forward
+            self._originals.append((block, forward))
+
+            @functools.wraps(forward)
+            def run(*args, _index=index, _forward=forward, **kwargs):
+                return self.run(_index, _forward, args, kwargs)
+
+            block.forward = run
+
+    @torch.inference_mode()
+    def _load(self, index):
+        self.accelerator.set_device(self.device)
+        slot = index % 2
+        if self.done[slot] is not None:
+            self.done[slot].synchronize()
+        entries = self.entries[index]
+        size = sum(m.numel() * m.element_size() for _, m in entries)
+        for source, (_, master) in zip(self.host[slot], entries):
+            source.copy_(master)
+        with self.accelerator.stream(self.stream):
+            for target, source in zip(self.buffers[slot], self.host[slot]):
+                target.copy_(source, non_blocking=True)
+            ready = self.accelerator.Event()
+            ready.record(self.stream)
+        self.loads += 1
+        self.loaded_bytes += size
+        return ready
+
+    def begin_step(self):
+        if self.buffers is None:
+            self.buffers = [
+                [torch.empty_like(m, device=self.holder.backend) for _, m in self.entries[0]]
+                for _ in range(2)
+            ]
+        if self.futures:
+            raise RuntimeError("Previous prefetch step was not drained")
+        self.futures[0] = self.executor.submit(self._load, 0)
+
+    def run(self, index, forward, args, kwargs):
+        slot = index % 2
+        ready = self.futures.pop(index).result()
+        self.accelerator.current_stream().wait_event(ready)
+        for (tensor, _), buffer in zip(self.entries[index], self.buffers[slot]):
+            tensor.data = buffer
+        if index + 1 < len(self.entries):
+            self.futures[index + 1] = self.executor.submit(self._load, index + 1)
+        try:
+            return forward(*args, **kwargs)
+        finally:
+            done = self.accelerator.Event()
+            done.record()
+            self.done[slot] = done
+            for tensor, master in self.entries[index]:
+                tensor.data = master
+
+    def end_step(self):
+        try:
+            for future in self.futures.values():
+                future.result().synchronize()
+        finally:
+            self.futures.clear()
+            for event in self.done:
+                if event is not None:
+                    event.synchronize()
+
+    def release(self):
+        self.end_step()
+        self.buffers = None
+        self.done = [None, None]
+
+    def close(self):
+        try:
+            self.release()
+        finally:
+            self.executor.shutdown(wait=True)
+            for block, forward in self._originals:
+                block.forward = forward
+            self._originals.clear()
+            self.host.clear()
 
 
 def prefetch_layout(model, *, expert_shards=1):
@@ -263,8 +353,7 @@ def install_prefetch(model, device, *, pin_memory=True):
     if use_direct:
         model.prefetch = DirectBlockPrefetch(_LocalWeights(device.type), streamed)
     else:
-        BlockPrefetch = _prefetch_class()
-        model.prefetch = BlockPrefetch(_LocalWeights(device.type), streamed, pin_memory=pin_memory)
+        model.prefetch = _PinnedBlockPrefetch(_LocalWeights(device.type), streamed, pin_memory=pin_memory)
     actual_weight_bytes = plan["fixed_bytes"] + (len(resident_moe) + 2) * slot
     print(
         f"[magi2] rank={parallel.rank()} device={device} resident={len(all_resident)} "

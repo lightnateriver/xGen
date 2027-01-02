@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 8 x Ascend 910B3 (64 GiB/card) MAGI-2 482B OPTIMIZED launcher (SP8 + EP8 + W8A8 + VcLaser v6 + AscendC Fused Ops).
+# 8 x Ascend 910B3 (64 GiB/card) MAGI-2 482B unified optimized launcher (SP8 + EP8 + W8A8 + Dense VcLaser v6 + 5 AscendC Fused Ops).
 # Redlines strictly honored:
 #   - 100% Dense Attention (zero sparsity)
 #   - Zero DiT Cache / step skipping
@@ -10,7 +10,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 
-MODEL_PATH="${MODEL_PATH:-/home/models/MAGI-2-482B}"
+# Optional: auto-source local H3/VcLaser NPU environment if built via tools/install_h3_npu.sh
+if [[ -f "${REPO_ROOT}/build/h3-npu/env.sh" && -z "${MAGI2_SKIP_AUTO_ENV:-}" ]]; then
+  # shellcheck disable=SC1091
+  source "${REPO_ROOT}/build/h3-npu/env.sh"
+fi
+
+MODEL_PATH="${MODEL_PATH:-${MAGI2_CKPT_ROOT:-${REPO_ROOT}/ckpt}}"
 TASK_TYPE="${TASK_TYPE:-t2va}"           # t2va | i2va | r2va | auto
 RESOLUTION="${RESOLUTION:-540p}"         # 540p | 720p
 ASPECT_RATIO="${ASPECT_RATIO:-16:9}"
@@ -18,7 +24,7 @@ FPS="${FPS:-25}"                         # 25 | 12.5
 CLIP_SECONDS="${CLIP_SECONDS:-10}"
 SEED="${SEED:-42}"
 VIDEO_DECODER="${VIDEO_DECODER:-turbo}"
-OUTPUT_DIR="${OUTPUT_DIR:-${REPO_ROOT}/outputs/magi2_482b_${TASK_TYPE}_opt}"
+OUTPUT_DIR="${OUTPUT_DIR:-${REPO_ROOT}/outputs/magi2_482b_${TASK_TYPE}_${RESOLUTION}_opt}"
 MASTER_PORT="${MASTER_PORT:-29620}"
 
 export XGEN_DEVICE=npu
@@ -36,17 +42,21 @@ export PYTHONUNBUFFERED=1
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
 
-# --- Verified 8x 910B3 Optimization Stack ---
+# --- Verified 8x 910B3 Optimization Stack (S9 Unified) ---
 export MAGI2_NUMA_BIND="${MAGI2_NUMA_BIND:-1}"
 export MAGI2_DIRECT_H2D="${MAGI2_DIRECT_H2D:-1}"
 export MAGI2_PREFAULT_HOST="${MAGI2_PREFAULT_HOST:-1}"
 export MAGI2_RESIDENT_MOE_LAYERS="${MAGI2_RESIDENT_MOE_LAYERS:-auto}"
-# Keep peak_reserved <= 52.5 GiB to avoid CANN NPUCachingAllocator compaction pauses:
-#   14.0 GiB for T2VA/I2VA (~115K tokens), 16.0 GiB for multi-ref R2VA (~135K+ tokens).
-if [[ "${TASK_TYPE}" == "r2va" ]]; then
-  export MAGI2_HBM_RESERVE_GIB="${MAGI2_HBM_RESERVE_GIB:-16.0}"
-else
-  export MAGI2_HBM_RESERVE_GIB="${MAGI2_HBM_RESERVE_GIB:-14.0}"
+# Keep peak_reserved <= 52-53 GiB on 64 GiB 910B3 to avoid NPUCachingAllocator compaction pauses:
+#   540p T2VA/I2VA (~115K tokens): 14.0 GiB; 540p R2VA (~135K tokens): 16.0 GiB; 720p (~228K-249K tokens): 28.0 GiB.
+if [[ -z "${MAGI2_HBM_RESERVE_GIB:-}" ]]; then
+  if [[ "${RESOLUTION}" == "720p" ]]; then
+    export MAGI2_HBM_RESERVE_GIB="28.0"
+  elif [[ "${TASK_TYPE}" == "r2va" ]]; then
+    export MAGI2_HBM_RESERVE_GIB="16.0"
+  else
+    export MAGI2_HBM_RESERVE_GIB="14.0"
+  fi
 fi
 export MAGI2_QWEN_TP="${MAGI2_QWEN_TP:-1}"
 export MAGI2_REF_VAE_PARALLEL="${MAGI2_REF_VAE_PARALLEL:-1}"
@@ -65,8 +75,8 @@ export MAGI2_VCLASER_ATTN="${MAGI2_VCLASER_ATTN:-1}"
 export MAGI2_VCLASER_MIN_STEP="${MAGI2_VCLASER_MIN_STEP:-1}"
 export MAGI2_VCLASER_PV7_MIN_STEP="${MAGI2_VCLASER_PV7_MIN_STEP:-3}"
 export MAGI2_VCLASER_KGROUP="${MAGI2_VCLASER_KGROUP:-32}"
-if [[ -z "${ASCEND_CUSTOM_OPP_PATH:-}" ]]; then
-  export ASCEND_CUSTOM_OPP_PATH="/workspace/xgen-magi2-v074-test/vclaser_v6_sink_910b3:/workspace/vc-attention-bench/build/mindie_laser_quant_pv_runtime_cores_install/packages/vendors/vc_laser_quant_pv_runtime_cores"
+if [[ -n "${MAGI2_VCLASER_OPP_PATH:-}" ]]; then
+  export ASCEND_CUSTOM_OPP_PATH="${MAGI2_VCLASER_OPP_PATH}${ASCEND_CUSTOM_OPP_PATH:+:${ASCEND_CUSTOM_OPP_PATH}}"
 fi
 
 ARGS=(
@@ -94,8 +104,24 @@ else
   exit 1
 fi
 
+[[ -n "${SAVE_PATH:-}" ]] && ARGS+=(--save-path "${SAVE_PATH}")
 [[ -n "${IMAGE_PATH:-}" ]] && ARGS+=(--image "${IMAGE_PATH}")
 [[ -n "${REFERENCE_GROUPS:-}" ]] && ARGS+=(--reference-groups "${REFERENCE_GROUPS}")
+if [[ -n "${REFERENCE_IMAGES:-}" ]]; then
+  # shellcheck disable=SC2206
+  REF_IMG_ARR=(${REFERENCE_IMAGES})
+  ARGS+=(--reference-images "${REF_IMG_ARR[@]}")
+fi
+if [[ -n "${REFERENCE_VIDEOS:-}" ]]; then
+  # shellcheck disable=SC2206
+  REF_VID_ARR=(${REFERENCE_VIDEOS})
+  ARGS+=(--reference-videos "${REF_VID_ARR[@]}")
+fi
+if [[ -n "${REFERENCE_AUDIOS:-}" ]]; then
+  # shellcheck disable=SC2206
+  REF_AUD_ARR=(${REFERENCE_AUDIOS})
+  ARGS+=(--reference-audios "${REF_AUD_ARR[@]}")
+fi
 [[ -n "${TEXT_FEATURES:-}" ]] && ARGS+=(--text-features "${TEXT_FEATURES}")
 [[ -n "${SUMMARY_JSON:-}" ]] && ARGS+=(--summary-json "${SUMMARY_JSON}")
 

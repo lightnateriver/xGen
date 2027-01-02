@@ -52,16 +52,21 @@ python example/diffusers/infer_magi2_482b.py --check-checkpoint --sp 8 --block-p
 
 ## 910B3 八卡 SP8 推理示例（10 秒）
 
-- **全栈优化一键启动（推荐，3.4–4.1× 提速且 H3 Gate-1 11/11 全绿）**：直接运行 [infer_magi2_482b_910b3_sp8_opt.sh](../example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8_opt.sh)：
+- **全栈优化一键启动（推荐，3.4–4.1× 提速且 H3 Gate-1 11/11 全绿）**：先执行 `bash tools/build_magi2_910b3_ops.sh` 编译 5 个 Ascend C 融合算子，再按模式运行专用脚本（均封装自 [infer_magi2_482b_910b3_sp8_opt.sh](../example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8_opt.sh)）：
 
 ```bash
-# 10s T2VA (540p · 25fps · SP8 · 稳态 ~12.8s/step · 热态 ~228s)
-TASK_TYPE=t2va PROMPT_FILE=example/diffusers/assets/magi2_482b/sample_enhanced_t2v.json \
-  bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8_opt.sh
+export MODEL_PATH=/path/to/MAGI-2-482B
 
-# 10s R2VA 5 图参考 (540p · 25fps · SP8 · 稳态 ~15.7s/step · 热态 ~288s)
-TASK_TYPE=r2va PROMPT_FILE=/path/to/prompt.txt REFERENCE_GROUPS=/path/to/ref_groups.json \
-  bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8_opt.sh
+# 1) 10s T2VA (默认内置 sample_enhanced_t2v.json；540p 稳态 ~12.8s/step，可设 RESOLUTION=720p)
+bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_t2va.sh
+
+# 2) 10s I2VA (默认内置 sample_000.txt + sample_000.jpeg；可用 IMAGE_PATH / PROMPT_FILE 覆盖)
+bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_i2va.sh
+
+# 3) 10s R2VA (单图 / 5 图或多模态参考；支持 REFERENCE_IMAGES 或 REFERENCE_GROUPS)
+PROMPT_FILE=/path/to/prompt.txt \
+REFERENCE_IMAGES="/path/to/ref01.png /path/to/ref02.png /path/to/ref03.png /path/to/ref04.png /path/to/ref05.png" \
+  bash example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_r2va.sh
 ```
 
 - **纯无损 BF16 基线启动**：使用 `--sp 8 --block-prefetch --text-encoder-mode npu-stream` 或 [infer_magi2_482b_910b3_sp8.sh](../example/diffusers/scripts/magi2_482b/infer_magi2_482b_910b3_sp8.sh)。

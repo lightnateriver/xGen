@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="568" viewBox="0 0 1200 568" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
   <title id="title">MAGI-2 (482B) 10s T2VA Latency Waterfall on 8x Ascend 910B3</title>
-  <desc id="desc">Light-theme horizontal bar chart showing end-to-end 10-second 540p 25fps SP8 T2VA latency optimization waterfall on 8x Ascend 910B3 from vLLM-Omni BF16 (2344.0s) and xGen BF16 Base S0 (877.2s) down to S9 Final Warm (228.0s).</desc>
+  <desc id="desc">Light-theme horizontal bar chart showing end-to-end 10-second 540p 25fps SP8 T2VA latency optimization waterfall on 8x Ascend 910B3 from vLLM-Omni BF16 (2344.0s) and xGen BF16 Base S0 (877.2s) down to S9 Final Warm (228.2s). The warm comparison uses a separate vLLM-Omni request (2338.7s).</desc>
   <style>
     text { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; }
     .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
@@ -15,7 +15,7 @@
 
   <!-- Top-right champion summary pill -->
   <rect x="878" y="24" width="286" height="44" rx="11" fill="#E2F7EF" stroke="#9EDCCD" stroke-width="1.4"/>
-  <text x="1021" y="44" text-anchor="middle" font-size="13.5" font-weight="700" fill="#07574F">S9 Final: 10.27× vs Omni · 3.84× vs S0</text>
+  <text x="1021" y="44" text-anchor="middle" font-size="13.5" font-weight="700" fill="#07574F">S9 vs Omni (warm) · 10.25×</text>
   <text x="1021" y="60" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0A816D">Steady 12.71–12.98s/step · H3 Gate-1 11/11 G</text>
 
   <line x1="36" y1="89" x2="1164" y2="89" stroke="#D2DFEA" stroke-width="1.3"/>
@@ -49,7 +49,7 @@
 
   <!-- 10 Waterfall Bars (row pitch = 36px, y0 = 132) -->
   <!-- 1. vLLM-Omni BF16 (Ref): 2344.0s -> 703.2px -->
-  <text x="260" y="151" text-anchor="end" font-size="13.5" font-weight="600" fill="#425D76" class="mono">vLLM-Omni BF16 (Ref)</text>
+  <text x="260" y="151" text-anchor="end" font-size="13.5" font-weight="600" fill="#425D76" class="mono">vLLM-Omni BF16 (S0 ref)</text>
   <rect x="272" y="135" width="703.2" height="22" rx="5" fill="#94A3B8"/>
   <text x="985" y="151" font-size="13.5" font-weight="700" fill="#334155" class="mono">2344.0s</text>
   <text x="1055" y="151" font-size="12" font-weight="500" fill="#64748B">(1.00× ref)</text>
@@ -106,7 +106,7 @@
   <text x="260" y="476" text-anchor="end" font-size="13.5" font-weight="700" fill="#065F46" class="mono">S9 Final (Warm)</text>
   <rect x="272" y="460" width="68.5" height="22" rx="5" fill="#0A816D"/>
   <text x="350" y="476" font-size="14" font-weight="700" fill="#065F46" class="mono">228.2s</text>
-  <text x="415" y="476" font-size="12.5" font-weight="700" fill="#0A816D">(3.84× vs S0 · 10.27× vs Omni · W_hi+W_lo · 11/11 G)</text>
+  <text x="415" y="476" font-size="12.5" font-weight="700" fill="#0A816D">(3.84× vs S0 · 10.25× vs warm Omni 2338.7s · W_hi+W_lo · 11/11 G)</text>
 
   <!-- Footer footnote -->
   <text x="36" y="551" font-size="12" fill="#5B748C">注：8× Ascend 910B3 (64 GiB) 同机实测；T2VA 10s (896×512, 25fps, 250 帧, 16 steps, seed=42, PE OFF)。S9 稳态单步 12.71–12.98s (4.1× vs S0)，5 图参考 R2VA 同步提速至 15.77s/step (3.56× vs R0)。</text>
